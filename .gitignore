@@ -18,3 +18,7 @@ installer/Output/
 *.csv
 !tests/fixtures/*.csv
 .env
+
+# IDE
+.idea/
+.vscode/
