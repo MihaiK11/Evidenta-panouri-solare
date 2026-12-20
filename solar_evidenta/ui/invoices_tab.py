@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLin
 from ..config import MONTHS_RO
 from ..core.calculations import Tolerance, month_bounds, previous_month, summarize
 from ..models import Invoice
+from . import theme
 from .common import MonthPicker, NumField, confirm, fmt
 
 FIELDS = [
@@ -81,6 +82,7 @@ class InvoicesTab(QWidget):
         self.del_btn = QPushButton("Șterge")
         self.del_btn.clicked.connect(self._delete)
         save = QPushButton("💾  Salvează factura")
+        save.setProperty("primary", True)
         save.clicked.connect(self._save)
         btns.addWidget(self.del_btn)
         btns.addWidget(save)
@@ -93,6 +95,7 @@ class InvoicesTab(QWidget):
     def refresh(self, select: str | None = None) -> None:
         current = select or (self.list.currentItem().data(Qt.UserRole) if self.list.currentItem() else None)
         invoices = self.repo.invoices()
+        self.month.set_years(self.repo.years_with_data())
         self.list.blockSignals(True)
         self.list.clear()
         for inv in reversed(invoices):
@@ -165,10 +168,10 @@ class InvoicesTab(QWidget):
             lines.append(f"Contor injectare în luna asta: {fmt(s.meter_deltas['export'])} kWh")
         checks = [c for c in s.checks if c != "Nu este introdusă factura"]
         if checks:
-            lines.append("<br><span style='color:#b00020'><b>De verificat:</b><br>• "
+            lines.append(f"<br><span style='color:{theme.c('warn_fg')}'><b>⚠ De verificat:</b><br>• "
                          + "<br>• ".join(checks) + "</span>")
         else:
-            lines.append("<br><span style='color:#2e7d32'><b>✓ Nicio diferență găsită</b></span>")
+            lines.append(f"<br><span style='color:{theme.c('ok_fg')}'><b>✓ Nicio diferență găsită</b></span>")
         self.calc_label.setText("<br>".join(lines))
 
     # --- salvare / ștergere ----------------------------------------------

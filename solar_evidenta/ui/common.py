@@ -4,15 +4,10 @@ from __future__ import annotations
 from datetime import date
 
 from PySide6.QtCore import QDate, Qt, Signal
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLineEdit, QMessageBox, QSpinBox,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLineEdit, QMessageBox,
                                QTableWidgetItem, QWidget)
 
 from ..config import MONTHS_RO
-
-WARN_BG = QColor("#FCE4E4")
-OK_BG = QColor("#E8F5E9")
-MANUAL_BG = QColor("#FFF8E1")
 
 
 def fmt(value: float | None, decimals: int = 2) -> str:
@@ -50,7 +45,10 @@ class NumField(QLineEdit):
 
     def _validate(self) -> None:
         bad = bool(self.text().strip()) and parse_num(self.text()) is None
-        self.setStyleSheet("background:#FCE4E4" if bad else "")
+        if self.property("invalid") != bad:
+            self.setProperty("invalid", bad)
+            self.style().unpolish(self)
+            self.style().polish(self)
 
     def value(self) -> float | None:
         return parse_num(self.text())
@@ -62,35 +60,65 @@ class NumField(QLineEdit):
             self.setText(f"{value:g}" if abs(value) < 1e6 else f"{value:.2f}")
 
 
+class YearCombo(QComboBox):
+    """Listă derulantă cu anii: anii cu date + anul curent + următorul."""
+    year_changed = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumWidth(90)
+        self.set_years([])
+        self.currentIndexChanged.connect(lambda _: self.year_changed.emit(self.year()))
+
+    def set_years(self, years: list[int]) -> None:
+        current = self.year() if self.count() else date.today().year
+        all_years = sorted(set(years) | {date.today().year, date.today().year + 1, current})
+        self.blockSignals(True)
+        self.clear()
+        for y in reversed(all_years):
+            self.addItem(str(y), y)
+        self.setCurrentIndex(self.findData(current))
+        self.blockSignals(False)
+
+    def year(self) -> int:
+        return int(self.currentData()) if self.currentData() is not None else date.today().year
+
+    def set_year(self, year: int) -> None:
+        if self.findData(year) < 0:
+            self.set_years([self.itemData(i) for i in range(self.count())] + [year])
+        self.setCurrentIndex(self.findData(year))
+
+
 class MonthPicker(QWidget):
-    """Lună + an, cu semnal la schimbare. Valoare: 'YYYY-MM'."""
+    """Lună + an (ambele liste derulante). Valoare: 'YYYY-MM'."""
     changed = Signal(str)
 
-    def __init__(self, parent=None, with_month: bool = True):
+    def __init__(self, parent=None):
         super().__init__(parent)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.month = QComboBox()
         self.month.addItems(MONTHS_RO)
-        self.year = QSpinBox()
-        self.year.setRange(2015, 2100)
-        today = date.today()
-        self.year.setValue(today.year)
-        self.month.setCurrentIndex(today.month - 1)
-        if with_month:
-            lay.addWidget(self.month)
-        else:
-            self.month.hide()
+        self.month.setMinimumWidth(120)
+        self.year = YearCombo()
+        self.month.setCurrentIndex(date.today().month - 1)
+        lay.addWidget(self.month)
         lay.addWidget(self.year)
         self.month.currentIndexChanged.connect(lambda _: self.changed.emit(self.value()))
-        self.year.valueChanged.connect(lambda _: self.changed.emit(self.value()))
+        self.year.year_changed.connect(lambda _: self.changed.emit(self.value()))
 
     def value(self) -> str:
-        return f"{self.year.value():04d}-{self.month.currentIndex() + 1:02d}"
+        return f"{self.year.year():04d}-{self.month.currentIndex() + 1:02d}"
 
     def setValue(self, month: str) -> None:
-        self.year.setValue(int(month[:4]))
+        self.blockSignals(True)
+        self.year.set_year(int(month[:4]))
         self.month.setCurrentIndex(int(month[5:7]) - 1)
+        self.blockSignals(False)
+        self.changed.emit(self.value())
+
+    def set_years(self, years: list[int]) -> None:
+        self.year.set_years(years)
 
 
 def num_item(value: float | None, decimals: int = 2, editable: bool = False) -> QTableWidgetItem:

@@ -16,6 +16,7 @@ def main() -> int:
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_TITLE)
     app.setStyle("Fusion")
+    from .ui import theme
     # în .exe (PyInstaller) fișierele stau în sys._MEIPASS
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     icon = base / "assets" / "icon.ico"
@@ -28,6 +29,7 @@ def main() -> int:
     from .ui.main_window import MainWindow
 
     repo = Repository(connect(db_path()))
+    theme.apply(app, repo.get_setting("theme") or "auto")
     window = MainWindow(repo)
     window.show()
     return app.exec()

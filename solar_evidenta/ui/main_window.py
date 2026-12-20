@@ -5,8 +5,8 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QFileDialog, QMainWindow, QMessageBox, QTabWidget)
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox, QTabWidget
 
 from .. import __version__
 from ..config import APP_TITLE, db_path
@@ -15,6 +15,7 @@ from ..importers.csv_production import import_csv
 from ..importers.excel_legacy import import_workbook
 from ..integrations.solarman import SolarmanError, sync_production
 from .invoices_tab import InvoicesTab
+from . import theme
 from .meter_tab import MeterTab
 from .production_tab import ProductionTab
 from .settings_dialog import SettingsDialog, make_client
@@ -92,11 +93,24 @@ class MainWindow(QMainWindow):
         act(s, "Sincronizează acum", self.sync_solarman, "F5")
         act(s, "Setări…", self.open_settings, "Ctrl+,")
 
+        v = self.menuBar().addMenu("&Aspect")
+        group = QActionGroup(self)
+        for key, label in [("auto", "Ca în Windows"), ("light", "Luminos"), ("dark", "Întunecat")]:
+            a = act(v, label, lambda _=False, k=key: self.set_theme(k))
+            a.setCheckable(True)
+            a.setChecked(theme.mode() == key)
+            group.addAction(a)
+
         h = self.menuBar().addMenu("&Ajutor")
         act(h, "Despre", lambda: QMessageBox.about(
             self, APP_TITLE,
             f"<b>{APP_TITLE}</b> v{__version__}<br>Evidența producției panourilor, "
             f"a contorului și a facturilor.<br><br>Date: {db_path()}"))
+
+    def set_theme(self, key: str) -> None:
+        self.repo.set_setting("theme", key)
+        theme.apply(QApplication.instance(), key)
+        self.refresh_all()
 
     # --- reîmprospătare ---------------------------------------------------
     def refresh_current(self) -> None:

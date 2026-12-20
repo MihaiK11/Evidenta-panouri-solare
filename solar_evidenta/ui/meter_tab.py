@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QDialog
                                QVBoxLayout, QWidget)
 
 from ..models import MeterReading
+from . import theme
 from .common import (NumField, confirm, date_to_qdate, fmt, num_item, qdate_to_date,
                      text_item)
 
@@ -53,6 +54,7 @@ class MeterTab(QWidget):
         self.note.setPlaceholderText("Notă (opțional)")
         form_root.addWidget(self.note)
         save = QPushButton("💾  Salvează citirea")
+        save.setProperty("primary", True)
         save.setDefault(True)
         save.clicked.connect(self._save)
         form_root.addWidget(save, alignment=Qt.AlignRight)
@@ -100,7 +102,7 @@ class MeterTab(QWidget):
             return
         delta = v - prev.value
         label.setText(f"+{fmt(delta, 1)} față de ultima" if delta >= 0 else "⚠ mai mic decât ultima citire")
-        label.setStyleSheet("color:#b00020" if delta < 0 else "color:#2e7d32")
+        label.setStyleSheet(f"color:{theme.c('warn_fg') if delta < 0 else theme.c('ok_fg')}")
 
     def _save(self) -> None:
         when = qdate_to_date(self.date.date())

@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QLabel, QPushButton, QT
                                QVBoxLayout, QWidget)
 
 from ..core.calculations import month_bounds
-from .common import MANUAL_BG, MonthPicker, fmt, num_item, parse_num, text_item
+from . import theme
+from .common import MonthPicker, fmt, num_item, parse_num, text_item
 
 SOURCES = {"solarman": "Solarman", "manual": "Manual", "excel": "Excel vechi", "csv": "CSV"}
 WEEKDAYS = ["Lu", "Ma", "Mi", "Jo", "Vi", "Sâ", "Du"]
@@ -37,7 +38,8 @@ class ProductionTab(QWidget):
 
         hint = QLabel("Poți scrie sau corecta valorile direct în coloana kWh. "
                       "Valorile corectate manual nu sunt suprascrise la sincronizare.")
-        hint.setStyleSheet("color:#666")
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
         root.addWidget(hint)
 
         self.table = QTableWidget(0, 3)
@@ -48,11 +50,12 @@ class ProductionTab(QWidget):
         root.addWidget(self.table, 1)
 
         self.total = QLabel()
-        self.total.setStyleSheet("font-size:15px;font-weight:600")
+        self.total.setObjectName("Total")
         root.addWidget(self.total)
 
     def refresh(self) -> None:
         self._loading = True
+        self.picker.set_years(self.repo.years_with_data())
         first, last = month_bounds(self.picker.value())
         data = self.repo.production_between(first, last)
         self.table.setRowCount(last.day)
@@ -64,7 +67,7 @@ class ProductionTab(QWidget):
             self.table.setItem(i, 0, day)
             item = num_item(kwh, editable=True)
             if src == "manual":
-                item.setBackground(MANUAL_BG)
+                item.setBackground(theme.qc("manual_bg"))
             self.table.setItem(i, 1, item)
             self.table.setItem(i, 2, text_item(SOURCES.get(src, src)))
         total = sum(v for v, _ in data.values())
