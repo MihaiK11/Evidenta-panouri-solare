@@ -81,12 +81,12 @@ def apply(app, mode_: str = "auto") -> None:
 def _stylesheet(t: dict) -> str:
     return f"""
     QGroupBox {{
-        border: 1px solid {t['border']}; border-radius: 8px; margin-top: 14px;
-        padding: 10px 8px 8px 8px; background: {t['card']};
+        border: 1px solid {t['border']}; border-radius: 8px; margin-top: 0px;
+        padding: 30px 10px 10px 10px; background: {t['card']};
     }}
     QGroupBox::title {{
-        subcontrol-origin: margin; left: 10px; padding: 0 4px; color: {t['muted']};
-        font-weight: 600;
+        subcontrol-origin: padding; subcontrol-position: top left;
+        left: 14px; top: 9px; padding: 0; color: {t['muted']}; font-weight: 600;
     }}
     QTableWidget, QListWidget {{
         border: 1px solid {t['border']}; border-radius: 6px; gridline-color: {t['border']};

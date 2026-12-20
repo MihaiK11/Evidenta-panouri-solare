@@ -228,6 +228,11 @@ class ProductionTab(QWidget):
         self.table.setColumnWidth(7, 90)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setShowGrid(False)
+        # calendarul încape mereu întreg: fără derulare automată la click (altfel „sare” puțin)
+        self.table.setAutoScroll(False)
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.AnyKeyPressed
                                    | QAbstractItemView.EditKeyPressed)
@@ -263,6 +268,9 @@ class ProductionTab(QWidget):
         self.q_info = QLabel("")
         self.q_info.setObjectName("Muted")
         self.q_info.setWordWrap(True)
+        # rezervăm loc pentru 2 rânduri, ca panoul să nu-și schimbe înălțimea
+        # (altfel calendarul „sare” la primul click)
+        self.q_info.setFixedHeight(self.q_info.fontMetrics().lineSpacing() * 2 + 4)
         ql.addWidget(QLabel("Ziua:"), 0, 0)
         ql.addWidget(self.q_date, 0, 1)
         ql.addWidget(QLabel("kWh:"), 1, 0)
@@ -282,11 +290,14 @@ class ProductionTab(QWidget):
         self.check_label = QLabel()
         self.check_label.setTextFormat(Qt.RichText)
         self.check_label.setWordWrap(True)
+        self.check_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.check_label.setFixedHeight(self.check_label.fontMetrics().lineSpacing() * 4 + 6)
         ckl.addWidget(self.check_label)
         sl.addWidget(check)
 
         self.day_info = QLabel("")
         self.day_info.setWordWrap(True)
+        self.day_info.setFixedHeight(self.day_info.fontMetrics().lineSpacing() * 2 + 4)
         self.day_info.setObjectName("Muted")
         sl.addWidget(self.day_info)
 
