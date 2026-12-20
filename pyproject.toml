@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "solar-evidenta"
+version = "0.1.0"
+description = "Evidența producției panourilor solare (SOLARMAN), a contorului și a facturilor"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["PySide6>=6.6", "openpyxl>=3.1", "requests>=2.31", "keyring>=24"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyinstaller>=6.5"]
+
+[project.gui-scripts]
+solar-evidenta = "solar_evidenta.app:main"
+
+[tool.setuptools.packages.find]
+include = ["solar_evidenta*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

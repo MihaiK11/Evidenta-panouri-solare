@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Build
+build/
+dist/
+installer/Output/
+
+# Date personale — NU le pune pe GitHub
+*.db
+*.xlsx
+*.xls
+*.csv
+!tests/fixtures/*.csv
+.env

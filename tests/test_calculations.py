@@ -1,0 +1,79 @@
+from datetime import date
+
+import pytest
+
+from solar_evidenta.core.calculations import Tolerance, meter_delta, summarize
+from solar_evidenta.models import Invoice, MeterReading, MeterRegister
+
+REGS = [MeterRegister(1, "import", "Consum", "import"), MeterRegister(2, "export", "Injectat", "export")]
+
+
+def _production(year, month, days, kwh):
+    return {date(year, month, d): kwh for d in range(1, days + 1)}
+
+
+def test_month_like_excel_january_2026():
+    # valorile din foaia „2026”, ianuarie
+    inv = Invoice("2026-01", index_start=5914, index_end=6832, buy_price=4.0,
+                  injected_kwh=96, sell_price=2.62, injected_lei=251.52)
+    prod = {date(2026, 1, 1): 149.73}
+    [s] = summarize(["2026-01"], prod, [], [], [inv], opening_balance=7804.33,
+                    opening_month="2026-01", today=date(2026, 1, 15))
+    assert s.consumed_kwh == 918
+    assert s.cost_lei == pytest.approx(3672)
+    assert s.self_consumed_kwh == pytest.approx(53.73)
+    assert s.self_consumed_value_lei == pytest.approx(214.92)
+    assert s.balance_lei == pytest.approx(4383.85)  # = O6 din Excel
+
+
+def test_balance_is_cumulative_and_starts_at_opening_month():
+    invs = [
+        Invoice("2026-01", 0, 100, buy_price=2, injected_kwh=10, sell_price=1),
+        Invoice("2026-02", 100, 150, buy_price=2, injected_kwh=20, sell_price=1, compensation_lei=5),
+    ]
+    out = summarize(["2026-01", "2026-02"], {}, [], [], invs, opening_balance=1000,
+                    opening_month="2026-01", today=date(2026, 3, 1))
+    assert out[0].balance_lei == pytest.approx(1000 + 10 - 200)
+    assert out[1].balance_lei == pytest.approx(810 + 20 + 5 - 100)
+
+
+def test_retained_counts_as_injected():
+    inv = Invoice("2025-05", 0, 10, buy_price=1, injected_kwh=787, retained_kwh=115)
+    [s] = summarize(["2025-05"], {date(2025, 5, 1): 1000.0}, [], [], [inv], today=date(2025, 5, 2))
+    assert s.injected_kwh == 902
+    assert s.self_consumed_kwh == pytest.approx(98)
+
+
+def test_meter_delta_uses_reading_on_first_of_next_month():
+    readings = [MeterReading(1, date(2026, 10, 1), 8810), MeterReading(1, date(2026, 11, 1), 9007)]
+    assert meter_delta(readings, "2026-10") == 197
+    assert meter_delta(readings, "2026-11") is None
+
+
+def test_checks_flag_invoice_vs_meter_and_wrong_amount():
+    inv = Invoice("2026-10", 8813, 9007, buy_price=3.95, injected_kwh=390, sell_price=4.06,
+                  injected_lei=2388.72)
+    readings = [MeterReading(1, date(2026, 10, 1), 8700), MeterReading(1, date(2026, 11, 1), 9000)]
+    [s] = summarize(["2026-10"], _production(2026, 10, 31, 15), REGS, readings, [inv],
+                    tolerance=Tolerance(), today=date(2026, 12, 1))
+    text = " | ".join(s.checks)
+    assert "Consum factură" in text          # 194 vs 300 de la contor
+    assert "Suma pt. injectare" in text      # 2388.72 ≠ 390 × 4.06
+
+
+def test_checks_index_continuity_and_missing_days():
+    invs = [Invoice("2026-01", 0, 100, buy_price=1), Invoice("2026-02", 105, 200, buy_price=1)]
+    out = summarize(["2026-02"], _production(2026, 2, 20, 5), [], [], invs, today=date(2026, 4, 1))
+    text = " | ".join(out[0].checks)
+    assert "nu continuă" in text
+    assert "Lipsesc date de producție pentru 8 zile" in text
+
+
+def test_no_invoice_falls_back_to_meter():
+    readings = [MeterReading(1, date(2026, 3, 1), 100), MeterReading(1, date(2026, 4, 1), 180),
+                MeterReading(2, date(2026, 3, 1), 50), MeterReading(2, date(2026, 4, 1), 250)]
+    [s] = summarize(["2026-03"], _production(2026, 3, 31, 10), REGS, readings, [],
+                    today=date(2026, 3, 20))
+    assert s.consumed_kwh == 80
+    assert s.injected_kwh == 200
+    assert s.self_consumed_kwh == pytest.approx(110)
