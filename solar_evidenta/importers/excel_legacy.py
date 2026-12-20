@@ -5,6 +5,8 @@ Ce se importă:
   * blocul lunar (rândul cu numele lunii în coloana A) -> facturi:
       index început/sfârșit („Date factura”), preț cumpărare (= lei / kWh),
       kWh și lei achitați de furnizor, reținut, compensație
+  * „Date energie produsă aplicație” (înc./sf. lunii) -> citiri ale contorului
+    de producție din aplicație (folosite când lipsesc zilele)
   * soldul reportat („Date din <an>”) al celei mai recente foi -> sold inițial
 
 Coloanele se găsesc după titlurile din antet, nu după litere, pentru că
@@ -22,7 +24,7 @@ from pathlib import Path
 import openpyxl
 
 from ..config import MONTHS_RO
-from ..models import Invoice
+from ..models import Invoice, MeterReading
 
 
 def _norm(text) -> str:
@@ -50,6 +52,7 @@ def _num(value) -> float | None:
 @dataclass
 class ImportReport:
     production_days: int = 0
+    app_counter_readings: int = 0
     invoices: int = 0
     opening_balance: float | None = None
     opening_month: str | None = None
@@ -61,6 +64,7 @@ class ImportReport:
             f"Ani găsiți: {', '.join(map(str, self.years)) or '—'}",
             f"Zile de producție importate: {self.production_days}",
             f"Facturi (luni) importate: {self.invoices}",
+            f"Citiri contor producție (aplicație): {self.app_counter_readings}",
         ]
         if self.opening_balance is not None:
             lines.append(f"Sold inițial: {self.opening_balance:.2f} lei de la {self.opening_month}")
@@ -76,6 +80,7 @@ class ParsedSheet:
     year: int
     production: list[tuple[date, float]] = field(default_factory=list)
     invoices: list[Invoice] = field(default_factory=list)
+    app_counter: list[tuple[date, float]] = field(default_factory=list)
     carried_balance: float | None = None
     warnings: list[str] = field(default_factory=list)
 
@@ -153,6 +158,7 @@ def _parse_sheet(ws, year: int) -> ParsedSheet:
         return next((c for c, v in sorted(sub.items()) if all(n in v for n in needles)), None)
 
     inv_start = col_top("date factura")
+    app_start = col_top("date energie")
     cols = {
         "consumed": col_sub("consumat (kw)"),
         "cost": col_sub("consumat", "achitat", "lei"),
@@ -176,6 +182,12 @@ def _parse_sheet(ws, year: int) -> ParsedSheet:
         month = _MONTHS.get(_norm(cells.get((r, 1))))
         if not month:
             continue
+        if app_start:
+            a0, a1 = _num(cells.get((r, app_start))), _num(cells.get((r, app_start + 1)))
+            first = date(year, month, 1)
+            nxt = date(year + (month == 12), month % 12 + 1, 1)
+            if a0 is not None and a1 is not None and a1 >= a0:
+                out.app_counter += [(first, a0), (nxt, a1)]
         inv = Invoice(month=f"{year:04d}-{month:02d}")
         if inv_start:
             inv.index_start = _num(cells.get((r, inv_start)))
@@ -207,6 +219,11 @@ def import_workbook(repo, path: Path | str, set_opening_balance: bool = True) ->
     for sh in sorted(sheets, key=lambda s: s.year):
         report.years.append(sh.year)
         report.production_days += repo.upsert_production_many(sh.production, source="excel")
+        reg = repo.register_by_code("production")
+        if reg:
+            for d, value in sh.app_counter:
+                repo.save_reading(MeterReading(reg.id, d, value, "din Excel"))
+            report.app_counter_readings += len(sh.app_counter)
         for inv in sh.invoices:
             repo.save_invoice(inv)
             report.invoices += 1

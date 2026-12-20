@@ -88,6 +88,10 @@ class MonthSummary:
     self_consumed_value_lei: float | None = None
     house_consumption_kwh: float | None = None  # din rețea + din panouri
     balance_lei: float | None = None           # sold cumulat la sfârșitul lunii
+    income_lei: float | None = None            # primit de la furnizor + compensații
+    cash_net_lei: float | None = None          # bani reali: primit − plătit consum
+    gain_lei: float | None = None              # ieșim în plus: primit + economie − plătit
+    produced_source: str = ""                  # "zile" | "contor aplicație" | ""
     checks: list[str] = field(default_factory=list)
 
     @property

@@ -12,6 +12,12 @@ Pe lună:
   sold (lei)               = sold luna trecută + lei primiți pentru injectare
                              + compensație + ajustări − cost consum
 
+  IEȘIM ÎN PLUS (lei)      = primit de la furnizor (+ compensație)
+                             + economie din consumul propriu
+                             − plătit pentru consumul din rețea
+  bani reali (lei)         = primit (+ compensație) − plătit
+                             (fără economie: doar ce intră și iese din buzunar)
+
 Modulul nu știe nimic de interfață sau de baza de date: primește date, întoarce
 rezultate, deci se poate testa ușor (vezi tests/test_calculations.py).
 """
@@ -111,16 +117,21 @@ def summarize(
         first, last = month_bounds(month)
         s = MonthSummary(month=month, days_in_month=last.day)
 
-        # producție
-        days = {d: v for d, v in production.items() if first <= d <= last}
-        s.production_days = len(days)
-        s.produced_kwh = round(sum(days.values()), 3) if days else None
-
-        # contor
+        # contor (inclusiv contorul total de producție din aplicație)
         for reg in registers:
             delta = meter_delta(by_register.get(reg.id, []), month)
             if delta is not None:
                 s.meter_deltas[reg.kind] = s.meter_deltas.get(reg.kind, 0.0) + delta
+
+        # producție: suma zilelor; dacă nu sunt zile, diferența contorului din aplicație
+        days = {d: v for d, v in production.items() if first <= d <= last}
+        s.production_days = len(days)
+        if days:
+            s.produced_kwh = round(sum(days.values()), 3)
+            s.produced_source = "zile"
+        elif "production" in s.meter_deltas:
+            s.produced_kwh = s.meter_deltas["production"]
+            s.produced_source = "contor aplicație"
 
         # factură
         inv = inv_by_month.get(month)
@@ -145,6 +156,14 @@ def summarize(
                 s.self_consumed_value_lei = s.self_consumed_kwh * buy_price
         if s.consumed_kwh is not None and s.self_consumed_kwh is not None:
             s.house_consumption_kwh = s.consumed_kwh + s.self_consumed_kwh
+
+        # cât ieșim în plus
+        comp = (inv.compensation_lei or 0) if inv else 0
+        if s.injected_lei is not None or comp:
+            s.income_lei = (s.injected_lei or 0) + comp
+        if s.income_lei is not None or s.cost_lei is not None:
+            s.cash_net_lei = (s.income_lei or 0) - (s.cost_lei or 0)
+            s.gain_lei = s.cash_net_lei + (s.self_consumed_value_lei or 0)
 
         # sold
         if opening_month and month >= opening_month:

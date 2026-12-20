@@ -65,6 +65,11 @@ MIGRATIONS: list[str] = [
         ('export',     'Injectat în rețea (2.8.0)', 'export',     2),
         ('production', 'Contor producție panouri',  'production', 3);
     """,
+    # 2 — registrul de producție = contorul total din aplicația Solarman
+    """
+    UPDATE meter_registers SET name = 'Producție totală (aplicație)'
+     WHERE code = 'production' AND name = 'Contor producție panouri';
+    """,
 ]
 
 

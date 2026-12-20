@@ -22,7 +22,8 @@ COLUMNS = [
     ("Luna", 12), ("Produs (kWh)", 12), ("Consum rețea (kWh)", 14), ("Preț (lei/kWh)", 11),
     ("Cost consum (lei)", 13), ("Injectat (kWh)", 12), ("Primit injectare (lei)", 15),
     ("Compensație (lei)", 13), ("Consumat din panouri (kWh)", 16), ("Economie (lei)", 12),
-    ("Consum total casă (kWh)", 16), ("Sold (lei)", 12), ("Verificări", 60),
+    ("Consum total casă (kWh)", 16), ("Ieșim în plus (lei)", 14), ("Sold (lei)", 12),
+    ("Verificări", 60),
 ]
 
 
@@ -52,7 +53,7 @@ def _summary(ws, repo, year: int) -> None:
             MONTHS_RO[s.month_no - 1], s.produced_kwh, s.consumed_kwh,
             inv.buy_price if inv else None, s.cost_lei, s.injected_kwh, s.injected_lei,
             inv.compensation_lei if inv else None, s.self_consumed_kwh, s.self_consumed_value_lei,
-            s.house_consumption_kwh, s.balance_lei, "; ".join(s.checks),
+            s.house_consumption_kwh, s.gain_lei, s.balance_lei, "; ".join(s.checks),
         ]
         for c, v in enumerate(values, start=1):
             cell = ws.cell(i, c, round(v, 2) if isinstance(v, float) else v)
@@ -63,7 +64,7 @@ def _summary(ws, repo, year: int) -> None:
                 cell.fill = WARN
     total_row = 14
     ws.cell(total_row, 1, "Total").font = Font(bold=True)
-    for c in (2, 3, 5, 6, 7, 8, 9, 10, 11):
+    for c in (2, 3, 5, 6, 7, 8, 9, 10, 11, 12):
         col = get_column_letter(c)
         cell = ws.cell(total_row, c, f"=SUM({col}2:{col}13)")
         cell.font, cell.number_format = Font(bold=True), "#,##0.00"

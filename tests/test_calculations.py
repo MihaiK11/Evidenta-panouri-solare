@@ -77,3 +77,21 @@ def test_no_invoice_falls_back_to_meter():
     assert s.consumed_kwh == 80
     assert s.injected_kwh == 200
     assert s.self_consumed_kwh == pytest.approx(110)
+
+
+def test_gain_is_income_plus_saving_minus_cost():
+    inv = Invoice("2026-07", 0, 112, buy_price=3.95, injected_kwh=1140, sell_price=2.62,
+                  injected_lei=2986.8, compensation_lei=10)
+    [s] = summarize(["2026-07"], {date(2026, 7, 1): 1418.12}, [], [], [inv], today=date(2026, 8, 2))
+    assert s.cost_lei == pytest.approx(442.4)
+    assert s.self_consumed_value_lei == pytest.approx(278.12 * 3.95)
+    assert s.cash_net_lei == pytest.approx(2986.8 + 10 - 442.4)
+    assert s.gain_lei == pytest.approx(2986.8 + 10 + 278.12 * 3.95 - 442.4)
+
+
+def test_production_falls_back_to_app_counter():
+    regs = [MeterRegister(3, "production", "Aplicație", "production")]
+    readings = [MeterReading(3, date(2024, 4, 1), 1000), MeterReading(3, date(2024, 5, 1), 1265)]
+    [s] = summarize(["2024-04"], {}, regs, readings, [], today=date(2024, 5, 2))
+    assert s.produced_kwh == 265
+    assert s.produced_source == "contor aplicație"

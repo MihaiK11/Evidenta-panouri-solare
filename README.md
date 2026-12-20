@@ -92,6 +92,10 @@ Regula de bază: **calculele (`core/`) nu știu de interfață, iar interfața n
 | Economie | consumat din panouri × preț consum |
 | Consum total casă | din rețea + din panouri |
 | Sold | sold anterior + primit pt. injectare + compensație + corecții − cost consum |
+| **Ieșim în plus** | **primit de la FEE-Nord + compensație + economie − plătit pentru consum** |
+| Bani reali | primit + compensație − plătit (fără economie) |
+
+Ideea: energia vândută în rețea o plătește FEE-Nord, energia cumpărată din rețea o plătim noi (mai scump), iar energia produsă și consumată direct în casă, ziua, nu apare pe factură — e „economia”. Sumarul arată rezultatul pe lună, trimestru sau an.
 
 **Verificări automate:** consumul de pe factură față de contor, injectarea de pe factură față de contor, suma primită față de kWh × preț, continuitatea indexurilor între facturi, zilele fără producție și injectarea mai mare decât producția.
 
