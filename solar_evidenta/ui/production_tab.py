@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDateEdit, QFrame, QGridLayout
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..config import MONTHS_RO
-from ..core.calculations import month_bounds
+from ..core.calculations import month_bounds, summarize_from_repo
 from . import theme
 from .common import MonthPicker, NumField, confirm, date_to_qdate, fmt, parse_num, qdate_to_date
 from .summary_tab import Card
@@ -29,6 +29,7 @@ WEEKDAYS = ["Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă", "Dumini
 ROLE_DATE = Qt.UserRole
 ROLE_KWH = Qt.UserRole + 1
 ROLE_SRC = Qt.UserRole + 2
+ROLE_WEEK = Qt.UserRole + 3
 
 
 class DayDelegate(QStyledItemDelegate):
@@ -42,6 +43,19 @@ class DayDelegate(QStyledItemDelegate):
         iso = index.data(ROLE_DATE)
         painter.save()
         rect = option.rect.adjusted(2, 2, -2, -2)
+        week = index.data(ROLE_WEEK)
+        if week is not None:  # coloana „Total săpt.”
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(theme.qc("header"))
+            painter.drawRoundedRect(rect, 6, 6)
+            f = QFont(option.font)
+            f.setBold(True)
+            painter.setFont(f)
+            painter.setPen(theme.qc("text") if week else theme.qc("muted"))
+            painter.drawText(rect, Qt.AlignCenter, f"{week:.1f}".replace(".", ",") if week else "—")
+            painter.restore()
+            return
         if not iso:  # celulă din afara lunii
             painter.fillRect(option.rect, theme.qc("window"))
             painter.restore()
@@ -147,6 +161,25 @@ class ProductionTab(QWidget):
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
+        # --- ce e aici + de unde vin datele
+        intro = QFrame()
+        intro.setObjectName("Card")
+        il = QHBoxLayout(intro)
+        il.setContentsMargins(16, 10, 16, 10)
+        txt = QLabel("<b>Ce e aici:</b> cât au produs panourile în fiecare zi. Datele vin automat din "
+                     "<b>SOLARMAN</b> (butonul din dreapta) sau le scrii de mână, din aplicația de pe telefon. "
+                     "Din ele se calculează cât ați folosit direct în casă și cât ați economisit.")
+        txt.setWordWrap(True)
+        il.addWidget(txt, 1)
+        self.source_status = QLabel()
+        self.source_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        il.addWidget(self.source_status)
+        self.sync_btn = QPushButton("⟳  Aduce din Solarman")
+        self.sync_btn.setProperty("primary", True)
+        self.sync_btn.clicked.connect(self.sync_requested.emit)
+        il.addWidget(self.sync_btn)
+        root.addWidget(intro)
+
         # --- navigare
         top = QHBoxLayout()
         prev_btn = QPushButton("◀")
@@ -166,10 +199,6 @@ class ProductionTab(QWidget):
         for w in (prev_btn, self.picker, next_btn, today_btn):
             top.addWidget(w)
         top.addStretch()
-        self.sync_btn = QPushButton("⟳  Aduce din Solarman")
-        self.sync_btn.setProperty("primary", True)
-        self.sync_btn.clicked.connect(self.sync_requested.emit)
-        top.addWidget(self.sync_btn)
         root.addLayout(top)
 
         # --- carduri
@@ -190,10 +219,12 @@ class ProductionTab(QWidget):
         cal_box = QWidget()
         cl = QVBoxLayout(cal_box)
         cl.setContentsMargins(0, 0, 0, 0)
-        self.table = CalendarTable(6, 7)
-        self.table.setHorizontalHeaderLabels(WEEKDAYS)
+        self.table = CalendarTable(6, 8)
+        self.table.setHorizontalHeaderLabels(WEEKDAYS + ["Total săpt."])
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(7, QHeaderView.Fixed)
+        self.table.setColumnWidth(7, 90)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setShowGrid(False)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -238,6 +269,14 @@ class ProductionTab(QWidget):
         ql.addWidget(save, 2, 0, 1, 2)
         ql.addWidget(self.q_info, 3, 0, 1, 2)
         sl.addWidget(quick)
+
+        check = QGroupBox("Verificare")
+        ckl = QVBoxLayout(check)
+        self.check_label = QLabel()
+        self.check_label.setTextFormat(Qt.RichText)
+        self.check_label.setWordWrap(True)
+        ckl.addWidget(self.check_label)
+        sl.addWidget(check)
 
         tools = QGroupBox("Mai multe zile deodată")
         tl = QVBoxLayout(tools)
@@ -306,13 +345,76 @@ class ProductionTab(QWidget):
             else:
                 item.setFlags(Qt.NoItemFlags)
             self.table.setItem(i // 7, i % 7, item)
+        for r in range(rows):
+            week_days = [first + timedelta(days=7 * r + c - offset) for c in range(7)]
+            total = sum(self.data[d][0] for d in week_days if d in self.data)
+            wk = QTableWidgetItem()
+            wk.setData(ROLE_WEEK, total)
+            wk.setFlags(Qt.NoItemFlags)
+            wk.setToolTip("Total producție în săptămâna asta")
+            self.table.setItem(r, 7, wk)
         self.table.blockSignals(False)
         if keep.isValid() and self.table.item(keep.row(), keep.column()).data(ROLE_DATE):
             self.table.setCurrentCell(keep.row(), keep.column())
         self._stats(first, last)
         self._chart(first, last)
+        self._checks(month, first, last)
+        self._status()
+        if getattr(self, "_shown_month", None) != month:
+            self._shown_month = month
+            self.q_date.setDate(date_to_qdate(self._next_day_to_fill(first, last)))
         self._show_selected()
         self._sync_quick_value()
+
+    def _next_day_to_fill(self, first: date, last: date) -> date:
+        """Prima zi trecută fără date din lună; altfel azi (luna curentă) sau 1 ale lunii."""
+        today = date.today()
+        for i in range(last.day):
+            d = first + timedelta(days=i)
+            if d < today and d not in self.data:
+                return d
+        return today if first <= today <= last else first
+
+    def _status(self) -> None:
+        last_sync = self.repo.get_setting("solarman_last_sync")
+        configured = bool(self.repo.get_setting("solarman_station_id"))
+        if last_sync:
+            text = f"Ultima sincronizare Solarman:<br><b>{date.fromisoformat(last_sync):%d.%m.%Y}</b>"
+        elif configured:
+            text = "Solarman configurat,<br>încă nesincronizat"
+        else:
+            text = (f"<span style='color:{theme.c('muted')}'>Solarman neconfigurat —<br>"
+                    "date de mână sau din Excel</span>")
+        self.source_status.setText(text)
+
+    def _checks(self, month: str, first: date, last: date) -> None:
+        ok, warn, muted = theme.c("ok_fg"), theme.c("warn_fg"), theme.c("muted")
+        lines = []
+        [s] = summarize_from_repo(self.repo, [month])
+        vals = s.sources.get("produced", {})
+        days_sum, counter = vals.get("Aplicație (suma zilelor)"), vals.get("Aplicație (contor total)")
+        if counter is None:
+            lines.append(f"<span style='color:{muted}'>– Contorul total din aplicație nu e notat pentru "
+                         "luna asta (tab-ul Contor)</span>")
+        elif "produced" in s.mismatches:
+            lines.append(f"<span style='color:{warn}'>⚠ Suma zilelor {fmt(days_sum or 0)} kWh ≠ contorul "
+                         f"aplicației {fmt(counter)} kWh (diferență {fmt(abs((days_sum or 0) - counter))})</span>")
+        else:
+            lines.append(f"<span style='color:{ok}'>✓ Suma zilelor se potrivește cu contorul aplicației</span>")
+        missing = [first + timedelta(days=i) for i in range(last.day)
+                   if first + timedelta(days=i) < date.today() and first + timedelta(days=i) not in self.data]
+        if missing:
+            shown = ", ".join(f"{d.day}" for d in missing[:12]) + ("…" if len(missing) > 12 else "")
+            lines.append(f"<span style='color:{warn}'>⚠ Lipsesc zilele: {shown}</span>")
+        elif self.data:
+            lines.append(f"<span style='color:{ok}'>✓ Toate zilele trecute au date</span>")
+        counts: dict[str, int] = {}
+        for _v, src in self.data.values():
+            counts[src] = counts.get(src, 0) + 1
+        if counts:
+            lines.append(f"<span style='color:{muted}'>Sursa: "
+                         + " • ".join(f"{SOURCES.get(k, k)} {n} zile" for k, n in counts.items()) + "</span>")
+        self.check_label.setText("<br>".join(lines))
 
     def _stats(self, first: date, last: date) -> None:
         values = {d: v for d, (v, _) in self.data.items()}
@@ -330,21 +432,31 @@ class ProductionTab(QWidget):
         else:
             self.c_best.set("—")
         self.c_days.set(f"{n} / {last.day}",
-                        f"lipsesc {missing} zile trecute" if missing else
+                        ("lipsește 1 zi" if missing == 1 else f"lipsesc {missing} zile trecute") if missing else
                         ("complet ✓" if past_days and n >= past_days else ""),
                         "warn_fg" if missing else "ok_fg")
-        try:
-            prev_first = first.replace(year=first.year - 1)
-        except ValueError:
-            prev_first = None
-        prev_total = None
-        if prev_first:
-            prev = self.repo.production_between(prev_first, month_bounds(f"{prev_first:%Y-%m}")[1])
-            prev_total = sum(v for v, _ in prev.values()) if prev else None
-        if prev_total and n:
+        # comparăm aceleași zile: pentru luna în curs, doar zilele care au date acum
+        compared_days = sorted(values)
+        prev_total, prev_n = None, 0
+        if compared_days:
+            prev_vals = []
+            for d in compared_days:
+                try:
+                    pd = d.replace(year=d.year - 1)
+                except ValueError:  # 29 februarie
+                    continue
+                got = self.repo.production_between(pd, pd).get(pd)
+                if got:
+                    prev_vals.append(got[0])
+            prev_n = len(prev_vals)
+            prev_total = sum(prev_vals) if prev_vals else None
+        if prev_total and prev_n == len(compared_days):
             diff = (total - prev_total) / prev_total * 100
+            whole = len(compared_days) == last.day
+            period = (f"{MONTHS_RO[first.month - 1]} {first.year - 1}" if whole else
+                      f"aceleași {len(compared_days)} zile din {first.year - 1}")
             self.c_cmp.set(f"{'+' if diff >= 0 else '−'}{abs(diff):.0f}%",
-                           f"{MONTHS_RO[first.month - 1]} {first.year - 1}: {fmt(prev_total, 0)} kWh",
+                           f"{period}: {fmt(prev_total, 0)} kWh",
                            "ok_fg" if diff >= 0 else "warn_fg")
         else:
             self.c_cmp.set("—", "nu sunt date pe anul trecut")
@@ -374,7 +486,9 @@ class ProductionTab(QWidget):
         self._ax.append([str(i + 1) for i in range(last.day)])
         top = max(values, default=0)
         step = 5 if top <= 25 else 10
-        self._ay.setRange(0, max(step, (int(top * 1.05) // step + 1) * step))
+        ymax = max(step, (int(top * 1.05) // step + 1) * step)
+        self._ay.setRange(0, ymax)
+        self._ay.setTickCount(ymax // step + 1)
         # culori după temă
         self._bars.setColor(theme.qc("produced"))
         self._bars.setBorderColor(theme.qc("produced"))
