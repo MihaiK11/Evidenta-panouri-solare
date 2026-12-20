@@ -171,7 +171,31 @@ def summarize(
                 + ((inv.adjustment_lei or 0) if inv else 0) - (s.cost_lei or 0)
             s.balance_lei = round(balance, 2)
 
-        s.checks = _checks(s, inv, prev_invoice, tol, today)
+        # aceeași mărime din surse diferite (aplicație / factură / contor)
+        def add(key, label, value):
+            if value is not None:
+                s.sources.setdefault(key, {})[label] = value
+        if days:
+            add("produced", "Aplicație (suma zilelor)", round(sum(days.values()), 2))
+        add("produced", "Aplicație (contor total)", s.meter_deltas.get("production"))
+        add("consumed", "Factură", inv.consumed_kwh if inv else None)
+        add("consumed", "Contor (consum)", s.meter_deltas.get("import"))
+        add("injected", "Factură", inv.injected_total_kwh if inv else None)
+        add("injected", "Contor (injectat)", s.meter_deltas.get("export"))
+        for key, vals in s.sources.items():
+            if len(vals) >= 2:
+                lo, hi = min(vals.values()), max(vals.values())
+                if tol.exceeded(hi, lo):
+                    s.mismatches[key] = " • ".join(f"{k}: {_fmt(v)} kWh" for k, v in vals.items()) \
+                        + f"  (diferență {_fmt(hi - lo)} kWh)"
+        if "produced" in s.mismatches and s.production_days == s.days_in_month:
+            vals = s.sources["produced"]
+            s_checks_extra = [f"Producție: suma zilelor {_fmt(vals.get('Aplicație (suma zilelor)', 0))} kWh ≠ "
+                              f"contorul aplicației {_fmt(vals.get('Aplicație (contor total)', 0))} kWh"]
+        else:
+            s_checks_extra = []
+
+        s.checks = _checks(s, inv, prev_invoice, tol, today) + s_checks_extra
         if inv:
             prev_invoice = inv
         results[month] = s

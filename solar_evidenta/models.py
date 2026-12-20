@@ -92,6 +92,10 @@ class MonthSummary:
     cash_net_lei: float | None = None          # bani reali: primit − plătit consum
     gain_lei: float | None = None              # ieșim în plus: primit + economie − plătit
     produced_source: str = ""                  # "zile" | "contor aplicație" | ""
+    # aceeași mărime din surse diferite: {"produced": {"Aplicație (zile)": 150, ...}}
+    sources: dict[str, dict[str, float]] = field(default_factory=dict)
+    # mărimile la care sursele diferă peste toleranță -> text explicativ
+    mismatches: dict[str, str] = field(default_factory=dict)
     checks: list[str] = field(default_factory=list)
 
     @property
