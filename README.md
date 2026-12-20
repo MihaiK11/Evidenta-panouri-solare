@@ -116,9 +116,14 @@ Build local pentru `.exe` și installer: `powershell -ExecutionPolicy Bypass -Fi
 
 ## Release
 
+Versiunea se scrie într-un singur loc: `solar_evidenta/__init__.py` (`pyproject.toml` o citește de acolo).
+
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+# 1. schimbi __version__ în solar_evidenta/__init__.py, apoi:
+git commit -am "Versiunea 0.3.0"
+git tag v0.3.0
+git push
+git push origin v0.3.0
 ```
 
 GitHub Actions rulează testele, construiește `.exe`-ul și installer-ul, apoi le publică în **Releases**.

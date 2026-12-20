@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "solar-evidenta"
-version = "0.2.0"
+dynamic = ["version"]  # versiunea se ia din solar_evidenta/__init__.py
 description = "Evidența producției panourilor solare (SOLARMAN), a contorului și a facturilor"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,6 +16,9 @@ dev = ["pytest>=8", "pyinstaller>=6.5"]
 
 [project.gui-scripts]
 solar-evidenta = "solar_evidenta.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "solar_evidenta.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["solar_evidenta*"]
