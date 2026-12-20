@@ -1,18 +1,138 @@
-"""Tab „Producție”: zilele unei luni; se pot corecta direct în tabel."""
+"""Tab „Producție”: luna ca un calendar, introducere rapidă și statistici.
+
+* Calendarul: fiecare zi arată kWh, colorată după cât s-a produs.
+  Selectezi o zi și scrii direct cifra (Enter salvează), Delete șterge valoarea.
+* Introducere rapidă: data + kWh + Enter -> salvează și trece la ziua următoare.
+* „Lipește din Excel”: o coloană de valori copiată din Excel se pune zi după zi.
+"""
 from __future__ import annotations
 
-from datetime import date
+import calendar
+from datetime import date, timedelta
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCharts import QBarCategoryAxis, QBarSeries, QBarSet, QChart, QChartView, QValueAxis
+from PySide6.QtCore import QMargins, QRect, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QPainter, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QDateEdit, QFrame, QGridLayout, QGroupBox,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+                               QPushButton, QSplitter, QStyle, QStyledItemDelegate, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ..config import MONTHS_RO
 from ..core.calculations import month_bounds
 from . import theme
-from .common import MonthPicker, fmt, num_item, parse_num, text_item
+from .common import MonthPicker, NumField, confirm, date_to_qdate, fmt, parse_num, qdate_to_date
+from .summary_tab import Card
 
-SOURCES = {"solarman": "Solarman", "manual": "Manual", "excel": "Excel vechi", "csv": "CSV"}
-WEEKDAYS = ["Lu", "Ma", "Mi", "Jo", "Vi", "Sâ", "Du"]
+SOURCES = {"solarman": "Solarman", "manual": "introdus manual", "excel": "Excel vechi", "csv": "CSV"}
+WEEKDAYS = ["Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă", "Duminică"]
+ROLE_DATE = Qt.UserRole
+ROLE_KWH = Qt.UserRole + 1
+ROLE_SRC = Qt.UserRole + 2
+
+
+class DayDelegate(QStyledItemDelegate):
+    """Desenează o zi: numărul zilei sus-stânga, kWh mare la mijloc, fundal după valoare."""
+
+    def __init__(self, tab: "ProductionTab"):
+        super().__init__(tab)
+        self.tab = tab
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        iso = index.data(ROLE_DATE)
+        painter.save()
+        rect = option.rect.adjusted(2, 2, -2, -2)
+        if not iso:  # celulă din afara lunii
+            painter.fillRect(option.rect, theme.qc("window"))
+            painter.restore()
+            return
+        d = date.fromisoformat(iso)
+        kwh = index.data(ROLE_KWH)
+        src = index.data(ROLE_SRC)
+
+        # fundal
+        bg = theme.qc("base")
+        if kwh is not None and self.tab.max_kwh > 0:
+            base = theme.qc("produced")
+            strength = 0.12 + 0.55 * min(kwh / self.tab.max_kwh, 1.0)
+            bg = QColor(base)
+            bg.setAlphaF(strength)
+        elif kwh is None and d < date.today():
+            bg = theme.qc("warn_bg")
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(theme.qc("base"))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setBrush(bg)
+        painter.drawRoundedRect(rect, 6, 6)
+
+        # contur: selecție / azi
+        if option.state & QStyle.State_Selected:
+            painter.setPen(QPen(theme.qc("accent"), 2.5))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(rect, 6, 6)
+        elif d == date.today():
+            painter.setPen(QPen(theme.qc("accent"), 1.5, Qt.DashLine))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(rect, 6, 6)
+
+        # numărul zilei
+        small = QFont(option.font)
+        small.setPointSizeF(option.font.pointSizeF() * 0.85)
+        painter.setFont(small)
+        painter.setPen(theme.qc("muted"))
+        painter.drawText(rect.adjusted(7, 4, -6, 0), Qt.AlignLeft | Qt.AlignTop, str(d.day))
+        if src == "manual":
+            painter.drawText(rect.adjusted(6, 4, -7, 0), Qt.AlignRight | Qt.AlignTop, "✎")
+
+        # valoarea
+        big = QFont(option.font)
+        big.setPointSizeF(option.font.pointSizeF() * 1.25)
+        big.setBold(True)
+        painter.setFont(big)
+        if kwh is not None:
+            painter.setPen(theme.qc("text"))
+            painter.drawText(rect.adjusted(0, 8, 0, 0), Qt.AlignCenter, f"{kwh:.2f}".replace(".", ","))
+        elif d < date.today():
+            painter.setPen(theme.qc("warn_fg"))
+            painter.setFont(small)
+            painter.drawText(rect.adjusted(0, 8, 0, 0), Qt.AlignCenter, "lipsă")
+        painter.restore()
+
+    def createEditor(self, parent, option, index):
+        if not index.data(ROLE_DATE):
+            return None
+        editor = QLineEdit(parent)
+        editor.setAlignment(Qt.AlignCenter)
+        editor.setPlaceholderText("kWh")
+        return editor
+
+    def setEditorData(self, editor, index) -> None:
+        kwh = index.data(ROLE_KWH)
+        # când se începe editarea tastând o cifră, Qt pune singur tasta în editor
+        if not editor.text():
+            editor.setText(f"{kwh:g}".replace(".", ",") if kwh is not None else "")
+            editor.selectAll()
+
+    def setModelData(self, editor, model, index) -> None:
+        self.tab.save_day(date.fromisoformat(index.data(ROLE_DATE)), editor.text())
+
+    def updateEditorGeometry(self, editor, option, index) -> None:
+        editor.setGeometry(option.rect.adjusted(6, 22, -6, -6))
+
+
+class CalendarTable(QTableWidget):
+    """Tabel 6×7 cu tastele: Delete șterge, Enter editează, săgețile navighează."""
+    delete_pressed = Signal()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.state() != QAbstractItemView.EditingState:
+            self.delete_pressed.emit()
+            return
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and self.state() != QAbstractItemView.EditingState:
+            self.edit(self.currentIndex())
+            return
+        super().keyPressEvent(event)
 
 
 class ProductionTab(QWidget):
@@ -22,74 +142,341 @@ class ProductionTab(QWidget):
     def __init__(self, repo, parent=None):
         super().__init__(parent)
         self.repo = repo
-        self._loading = False
+        self.max_kwh = 0.0
+        self.data: dict[date, tuple[float, str]] = {}
         root = QVBoxLayout(self)
+        root.setSpacing(10)
 
+        # --- navigare
         top = QHBoxLayout()
-        top.addWidget(QLabel("Luna:"))
+        prev_btn = QPushButton("◀")
+        prev_btn.setToolTip("Luna anterioară (Page Up)")
+        prev_btn.setShortcut("PgUp")
+        prev_btn.setFixedWidth(40)
+        prev_btn.clicked.connect(lambda: self.shift_month(-1))
         self.picker = MonthPicker()
         self.picker.changed.connect(lambda _: self.refresh())
-        top.addWidget(self.picker)
+        next_btn = QPushButton("▶")
+        next_btn.setToolTip("Luna următoare (Page Down)")
+        next_btn.setShortcut("PgDown")
+        next_btn.setFixedWidth(40)
+        next_btn.clicked.connect(lambda: self.shift_month(1))
+        today_btn = QPushButton("Luna curentă")
+        today_btn.clicked.connect(lambda: self.picker.setValue(f"{date.today():%Y-%m}"))
+        for w in (prev_btn, self.picker, next_btn, today_btn):
+            top.addWidget(w)
         top.addStretch()
         self.sync_btn = QPushButton("⟳  Aduce din Solarman")
+        self.sync_btn.setProperty("primary", True)
         self.sync_btn.clicked.connect(self.sync_requested.emit)
         top.addWidget(self.sync_btn)
         root.addLayout(top)
 
-        hint = QLabel("Poți scrie sau corecta valorile direct în coloana kWh. "
-                      "Valorile corectate manual nu sunt suprascrise la sincronizare.")
-        hint.setObjectName("Muted")
-        hint.setWordWrap(True)
-        root.addWidget(hint)
+        # --- carduri
+        cards = QHBoxLayout()
+        cards.setSpacing(10)
+        self.c_total = Card("Total lună", "produced")
+        self.c_avg = Card("Medie pe zi", "produced")
+        self.c_best = Card("Cea mai bună zi", "injected")
+        self.c_days = Card("Zile cu date", "accent")
+        self.c_cmp = Card("Față de anul trecut", "consumed")
+        for card in (self.c_total, self.c_avg, self.c_best, self.c_days, self.c_cmp):
+            cards.addWidget(card)
+        root.addLayout(cards)
 
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Ziua", "kWh", "Sursa"])
+        split = QSplitter(Qt.Horizontal)
+
+        # --- calendar
+        cal_box = QWidget()
+        cl = QVBoxLayout(cal_box)
+        cl.setContentsMargins(0, 0, 0, 0)
+        self.table = CalendarTable(6, 7)
+        self.table.setHorizontalHeaderLabels(WEEKDAYS)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.itemChanged.connect(self._on_edit)
-        root.addWidget(self.table, 1)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.setShowGrid(False)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.AnyKeyPressed
+                                   | QAbstractItemView.EditKeyPressed)
+        self.table.setItemDelegate(DayDelegate(self))
+        self.table.setMinimumHeight(330)
+        self.table.setStyleSheet("QTableWidget { background: transparent; border: none; }")
+        self.table.currentCellChanged.connect(lambda *_: self._on_cell_changed())
+        self.table.delete_pressed.connect(self._delete_selected)
+        cl.addWidget(self.table, 1)
+        legend = QLabel("Selectează o zi și scrie direct cifra (Enter salvează) • dublu-click editează • "
+                        "Delete șterge • ✎ = introdus manual • roșu = zi trecută fără date")
+        legend.setObjectName("Muted")
+        legend.setWordWrap(True)
+        cl.addWidget(legend)
+        split.addWidget(cal_box)
 
-        self.total = QLabel()
-        self.total.setObjectName("Total")
-        root.addWidget(self.total)
+        # --- panou dreapta
+        side = QWidget()
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 0)
+
+        quick = QGroupBox("Introducere rapidă")
+        ql = QGridLayout(quick)
+        self.q_date = QDateEdit(date_to_qdate(date.today()))
+        self.q_date.setCalendarPopup(True)
+        self.q_date.setDisplayFormat("dddd, dd.MM.yyyy")
+        self.q_date.dateChanged.connect(lambda _: self._sync_quick_value())
+        self.q_value = NumField("kWh produși în ziua respectivă")
+        self.q_value.returnPressed.connect(self._quick_save)
+        save = QPushButton("Salvează și treci la ziua următoare  ⏎")
+        save.setProperty("primary", True)
+        save.clicked.connect(self._quick_save)
+        self.q_info = QLabel("")
+        self.q_info.setObjectName("Muted")
+        self.q_info.setWordWrap(True)
+        ql.addWidget(QLabel("Ziua:"), 0, 0)
+        ql.addWidget(self.q_date, 0, 1)
+        ql.addWidget(QLabel("kWh:"), 1, 0)
+        ql.addWidget(self.q_value, 1, 1)
+        ql.addWidget(save, 2, 0, 1, 2)
+        ql.addWidget(self.q_info, 3, 0, 1, 2)
+        sl.addWidget(quick)
+
+        tools = QGroupBox("Mai multe zile deodată")
+        tl = QVBoxLayout(tools)
+        paste = QPushButton("📋  Lipește o coloană din Excel")
+        paste.setToolTip("Copiază în Excel o coloană de valori (Ctrl+C), selectează în calendar "
+                         "ziua de început și apasă aici")
+        paste.clicked.connect(self._paste_column)
+        tl.addWidget(paste)
+        hint = QLabel("Valorile se pun începând cu ziua selectată în calendar, câte una pe zi.")
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        tl.addWidget(hint)
+        sl.addWidget(tools)
+
+        self.day_info = QLabel("")
+        self.day_info.setWordWrap(True)
+        self.day_info.setObjectName("Muted")
+        sl.addWidget(self.day_info)
+
+        self.chart = QChart()
+        self.chart.setBackgroundVisible(False)
+        self.chart.legend().hide()
+        self.chart.setMargins(QMargins(0, 0, 0, 0))
+        view = QChartView(self.chart)
+        view.setRenderHint(QPainter.Antialiasing)
+        view.setMinimumHeight(180)
+        view.setStyleSheet("background: transparent")
+        view.setViewportUpdateMode(QChartView.FullViewportUpdate)
+        sl.addWidget(view, 1)
+        split.addWidget(side)
+        split.setSizes([760, 380])
+        root.addWidget(split, 1)
+
+    # ------------------------------------------------------------------
+    def shift_month(self, delta: int) -> None:
+        y, m = map(int, self.picker.value().split("-"))
+        m += delta
+        y, m = y + (m - 1) // 12, (m - 1) % 12 + 1
+        self.picker.setValue(f"{y:04d}-{m:02d}")
 
     def refresh(self) -> None:
-        self._loading = True
         self.picker.set_years(self.repo.years_with_data())
-        first, last = month_bounds(self.picker.value())
-        data = self.repo.production_between(first, last)
-        self.table.setRowCount(last.day)
-        for i in range(last.day):
-            d = date(first.year, first.month, i + 1)
-            kwh, src = data.get(d, (None, ""))
-            day = text_item(f"{d.day:02d}.{d.month:02d}.{d.year}  {WEEKDAYS[d.weekday()]}")
-            day.setData(Qt.UserRole, d.isoformat())
-            self.table.setItem(i, 0, day)
-            item = num_item(kwh, editable=True)
-            if src == "manual":
-                item.setBackground(theme.qc("manual_bg"))
-            self.table.setItem(i, 1, item)
-            self.table.setItem(i, 2, text_item(SOURCES.get(src, src)))
-        total = sum(v for v, _ in data.values())
-        missing = sum(1 for i in range(last.day)
-                      if date(first.year, first.month, i + 1) not in data
-                      and date(first.year, first.month, i + 1) < date.today())
-        self.total.setText(f"Total lună: {fmt(total)} kWh   •   zile cu date: {len(data)}/{last.day}"
-                           + (f"   •   lipsesc {missing} zile trecute" if missing else ""))
-        self._loading = False
+        month = self.picker.value()
+        first, last = month_bounds(month)
+        self.data = self.repo.production_between(first, last)
+        self.max_kwh = max((v for v, _ in self.data.values()), default=0.0)
 
-    def _on_edit(self, item) -> None:
-        if self._loading or item.column() != 1:
+        keep = self.table.currentIndex()
+        self.table.blockSignals(True)
+        self.table.clearContents()
+        offset = first.weekday()
+        rows = (offset + last.day + 6) // 7
+        for r in range(6):
+            self.table.setRowHidden(r, r >= rows)
+        for i in range(42):
+            item = QTableWidgetItem()
+            day = i - offset + 1
+            if 1 <= day <= last.day:
+                d = date(first.year, first.month, day)
+                kwh, src = self.data.get(d, (None, None))
+                item.setData(ROLE_DATE, d.isoformat())
+                item.setData(ROLE_KWH, kwh)
+                item.setData(ROLE_SRC, src)
+                item.setToolTip(f"{d:%d.%m.%Y}: " + (f"{fmt(kwh)} kWh ({SOURCES.get(src, src)})"
+                                                     if kwh is not None else "fără date"))
+            else:
+                item.setFlags(Qt.NoItemFlags)
+            self.table.setItem(i // 7, i % 7, item)
+        self.table.blockSignals(False)
+        if keep.isValid() and self.table.item(keep.row(), keep.column()).data(ROLE_DATE):
+            self.table.setCurrentCell(keep.row(), keep.column())
+        self._stats(first, last)
+        self._chart(first, last)
+        self._show_selected()
+        self._sync_quick_value()
+
+    def _stats(self, first: date, last: date) -> None:
+        values = {d: v for d, (v, _) in self.data.items()}
+        total = sum(values.values())
+        n = len(values)
+        past_days = sum(1 for i in range(last.day) if first + timedelta(days=i) < date.today())
+        missing = sum(1 for i in range(last.day)
+                      if first + timedelta(days=i) < date.today() and first + timedelta(days=i) not in values)
+        self.c_total.set(f"{fmt(total)} kWh" if n else "—")
+        self.c_avg.set(f"{fmt(total / n)} kWh" if n else "—",
+                       f"cea mai slabă zi: {fmt(min(values.values()))} kWh" if n else "")
+        if n:
+            best = max(values, key=values.get)
+            self.c_best.set(f"{fmt(values[best])} kWh", f"{best:%d.%m} ({WEEKDAYS[best.weekday()].lower()})")
+        else:
+            self.c_best.set("—")
+        self.c_days.set(f"{n} / {last.day}",
+                        f"lipsesc {missing} zile trecute" if missing else
+                        ("complet ✓" if past_days and n >= past_days else ""),
+                        "warn_fg" if missing else "ok_fg")
+        try:
+            prev_first = first.replace(year=first.year - 1)
+        except ValueError:
+            prev_first = None
+        prev_total = None
+        if prev_first:
+            prev = self.repo.production_between(prev_first, month_bounds(f"{prev_first:%Y-%m}")[1])
+            prev_total = sum(v for v, _ in prev.values()) if prev else None
+        if prev_total and n:
+            diff = (total - prev_total) / prev_total * 100
+            self.c_cmp.set(f"{'+' if diff >= 0 else '−'}{abs(diff):.0f}%",
+                           f"{MONTHS_RO[first.month - 1]} {first.year - 1}: {fmt(prev_total, 0)} kWh",
+                           "ok_fg" if diff >= 0 else "warn_fg")
+        else:
+            self.c_cmp.set("—", "nu sunt date pe anul trecut")
+
+    def _chart(self, first: date, last: date) -> None:
+        # seria și axele se creează o singură dată; la refresh se schimbă doar valorile
+        if not hasattr(self, "_bars"):
+            self._bars = QBarSet("kWh")
+            self._series = QBarSeries()
+            self._series.setBarWidth(0.8)
+            self._series.append(self._bars)
+            self.chart.addSeries(self._series)
+            self._ax, self._ay = QBarCategoryAxis(), QValueAxis()
+            self._ay.setLabelFormat("%d")
+            self._ax.setLabelsVisible(False)
+            self._ax.setGridLineVisible(False)
+            self._ax.setTitleText("zilele lunii")
+            self.chart.addAxis(self._ax, Qt.AlignBottom)
+            self.chart.addAxis(self._ay, Qt.AlignLeft)
+            self._series.attachAxis(self._ax)
+            self._series.attachAxis(self._ay)
+            self.chart.setTitle("Producție pe zile (kWh)")
+        values = [self.data.get(first + timedelta(days=i), (0, None))[0] or 0 for i in range(last.day)]
+        self._bars.remove(0, self._bars.count())
+        self._bars.append(values)
+        self._ax.clear()
+        self._ax.append([str(i + 1) for i in range(last.day)])
+        top = max(values, default=0)
+        step = 5 if top <= 25 else 10
+        self._ay.setRange(0, max(step, (int(top * 1.05) // step + 1) * step))
+        # culori după temă
+        self._bars.setColor(theme.qc("produced"))
+        self._bars.setBorderColor(theme.qc("produced"))
+        for axis in (self._ax, self._ay):
+            axis.setLabelsColor(theme.qc("muted"))
+            axis.setGridLineColor(theme.qc("border"))
+            axis.setLinePenColor(theme.qc("border"))
+            axis.setTitleBrush(QBrush(theme.qc("muted")))
+        self.chart.setTitleBrush(QBrush(theme.qc("text")))
+
+    # --- selecție / editare -------------------------------------------------
+    def _selected_date(self) -> date | None:
+        item = self.table.currentItem()
+        iso = item.data(ROLE_DATE) if item else None
+        return date.fromisoformat(iso) if iso else None
+
+    def _show_selected(self) -> None:
+        d = self._selected_date()
+        if not d:
+            self.day_info.setText("")
             return
-        d = date.fromisoformat(self.table.item(item.row(), 0).data(Qt.UserRole))
-        text = item.text().strip()
+        kwh, src = self.data.get(d, (None, None))
+        self.day_info.setText(
+            f"<b>{WEEKDAYS[d.weekday()]}, {d:%d.%m.%Y}</b><br>"
+            + (f"{fmt(kwh)} kWh — sursa: {SOURCES.get(src, src)}" if kwh is not None else "fără date"))
+
+    def _on_cell_changed(self) -> None:
+        self._show_selected()
+        d = self._selected_date()
+        if d:
+            self.q_date.setDate(date_to_qdate(d))
+
+    def select_day(self, d: date) -> None:
+        first, _ = month_bounds(self.picker.value())
+        if f"{d:%Y-%m}" == self.picker.value():
+            i = first.weekday() + d.day - 1
+            self.table.setCurrentCell(i // 7, i % 7)
+
+    def save_day(self, d: date, text: str) -> None:
+        text = text.strip()
         if not text:
             self.repo.delete_production(d)
         else:
             value = parse_num(text)
             if value is None or value < 0:
-                self.refresh()
+                QMessageBox.warning(self, "Producție", f"„{text}” nu este un număr valid de kWh.")
                 return
             self.repo.upsert_production(d, value, source="manual")
+        self.refresh()
+        self.data_changed.emit()
+
+    def _delete_selected(self) -> None:
+        d = self._selected_date()
+        if d and d in self.data and confirm(self, "Șterge", f"Ștergi valoarea din {d:%d.%m.%Y}?"):
+            self.save_day(d, "")
+
+    # --- introducere rapidă ----------------------------------------------------
+    def _sync_quick_value(self) -> None:
+        d = qdate_to_date(self.q_date.date())
+        first, last = month_bounds(self.picker.value())
+        current = self.data.get(d) if first <= d <= last else self.repo.production_between(d, d).get(d)
+        self.q_info.setText(f"Există deja {fmt(current[0])} kWh pentru ziua asta — se va înlocui."
+                            if current else "")
+
+    def _quick_save(self) -> None:
+        d = qdate_to_date(self.q_date.date())
+        value = self.q_value.value()
+        if value is None or value < 0:
+            self.q_value.setFocus()
+            return
+        self.repo.upsert_production(d, value, source="manual")
+        nxt = d + timedelta(days=1)
+        if f"{nxt:%Y-%m}" != self.picker.value() and f"{d:%Y-%m}" == self.picker.value():
+            self.picker.setValue(f"{nxt:%Y-%m}")
+        elif f"{d:%Y-%m}" != self.picker.value():
+            self.picker.setValue(f"{d:%Y-%m}")
+        self.refresh()
+        self.select_day(nxt)
+        self.q_date.setDate(date_to_qdate(nxt))
+        self.q_value.clear()
+        self.q_value.setFocus()
+        self.q_info.setText(f"✓ Salvat {fmt(value)} kWh pentru {d:%d.%m.%Y}. Acum: {nxt:%d.%m.%Y}")
+        self.data_changed.emit()
+
+    def _paste_column(self) -> None:
+        start = self._selected_date() or qdate_to_date(self.q_date.date())
+        text = QGuiApplication.clipboard().text()
+        values = []
+        for line in text.splitlines():
+            cell = line.split("\t")[0].strip()
+            if cell:
+                values.append(parse_num(cell))
+        values = [v for v in values if v is not None]
+        if not values:
+            QMessageBox.information(self, "Lipește", "Nu am găsit numere în clipboard. Copiază întâi în Excel "
+                                                     "o coloană de valori (Ctrl+C).")
+            return
+        end = start + timedelta(days=len(values) - 1)
+        if not confirm(self, "Lipește", f"Pun {len(values)} valori de la {start:%d.%m.%Y} "
+                                        f"până la {end:%d.%m.%Y}?"):
+            return
+        rows = [(start + timedelta(days=i), v) for i, v in enumerate(values)]
+        self.repo.upsert_production_many(rows, source="manual", overwrite_manual=True)
         self.refresh()
         self.data_changed.emit()
