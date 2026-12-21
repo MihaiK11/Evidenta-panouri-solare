@@ -1,7 +1,7 @@
 """Setări: cont Solarman, sold inițial, toleranțe pentru verificări."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
                                QVBoxLayout)
 
@@ -81,6 +81,13 @@ class SettingsDialog(QDialog):
         tf.addRow("sau (%), oricare e mai mare:", self.tol_pct)
         lay.addWidget(tol)
 
+        upd = QGroupBox("Actualizări")
+        uf = QFormLayout(upd)
+        self.auto_update = QCheckBox("Verifică la pornire dacă e o versiune nouă")
+        self.auto_update.setChecked(repo.get_setting("auto_update_check", "1") != "0")
+        uf.addRow(self.auto_update)
+        lay.addWidget(upd)
+
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
@@ -119,4 +126,6 @@ class SettingsDialog(QDialog):
         r.set_setting("opening_month", self.opening_month.value())
         r.set_setting("tolerance_kwh", str(self.tol_kwh.value() or 2))
         r.set_setting("tolerance_percent", str(self.tol_pct.value() or 2))
+        r.set_setting("auto_update_check", "1" if self.auto_update.isChecked() else "0")
+        r.set_setting("skip_version", None)
         self.accept()

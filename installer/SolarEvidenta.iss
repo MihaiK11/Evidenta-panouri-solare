@@ -20,6 +20,9 @@ UninstallDisplayIcon={app}\SolarEvidenta.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; la actualizare: închide aplicația dacă e deschisă (Restart Manager)
+CloseApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -36,5 +39,7 @@ Name: "{userdesktop}\Evidență Panouri Solare"; Filename: "{app}\SolarEvidenta.
 
 [Run]
 Filename: "{app}\SolarEvidenta.exe"; Description: "Pornește aplicația"; Flags: nowait postinstall skipifsilent
+; actualizare automată (installer pornit din aplicație cu /SILENT): repornește aplicația
+Filename: "{app}\SolarEvidenta.exe"; Flags: nowait; Check: WizardSilent
 
 ; Datele (%APPDATA%\SolarEvidenta\date.db) NU se șterg la dezinstalare.

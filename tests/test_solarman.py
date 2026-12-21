@@ -50,3 +50,15 @@ def test_parse_skips_incomplete_items():
     rows = parse_daily_items([{"year": 2026, "month": 5, "day": 1, "generationValue": 40.7},
                               {"year": 2026, "month": 5}, {"year": 2026, "month": 5, "day": 2}])
     assert rows == [(date(2026, 5, 1), 40.7)]
+
+
+def test_updater_versions_and_asset():
+    from solar_evidenta.updater import is_newer, parse_version, release_from_json
+    assert parse_version("v0.3.0") == (0, 3, 0)
+    assert parse_version("1.2") == (1, 2, 0)
+    assert is_newer("v0.10.0", "0.9.5") and not is_newer("0.3.0", "0.3.0")
+    info = release_from_json({
+        "tag_name": "v0.4.0", "body": "Noutăți", "html_url": "https://github.com/x/y/releases/v0.4.0",
+        "assets": [{"name": "SolarEvidenta-portabil-0.4.0.zip", "browser_download_url": "z"},
+                   {"name": "SolarEvidenta-Setup-0.4.0.exe", "browser_download_url": "u", "size": 10}]})
+    assert (info.version, info.asset_name, info.asset_url) == ("0.4.0", "SolarEvidenta-Setup-0.4.0.exe", "u")

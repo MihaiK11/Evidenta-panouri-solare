@@ -132,6 +132,13 @@ git push origin v0.3.0
 
 GitHub Actions rulează testele, construiește `.exe`-ul și installer-ul, apoi le publică în **Releases**.
 
+### Actualizări automate
+
+La pornire, aplicația instalată întreabă GitHub dacă există un release mai nou. Dacă da, propune
+„Actualizează acum”: descarcă `SolarEvidenta-Setup-X.Y.Z.exe`, se închide, se actualizează și pornește
+din nou (datele rămân). Merge doar dacă repository-ul e **public**. Verificarea se oprește din Setări;
+manual: **Ajutor → Verifică actualizări…**. Codul e în `solar_evidenta/updater.py`.
+
 > ⚠️ `.gitignore` exclude `*.db`, `*.xlsx` și `*.csv`. Excel-ul cu datele familiei și baza de date nu ajung pe GitHub, iar repo-ul poate fi și privat.
 
 ## Idei pentru mai târziu
