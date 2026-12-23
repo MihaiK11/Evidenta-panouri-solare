@@ -5,7 +5,7 @@ import re
 import sqlite3
 from datetime import date
 
-from ..models import Invoice, MeterReading, MeterRegister
+from ..models import Invoice, InvoiceLine, MeterReading, MeterRegister
 
 
 def _d(value: str) -> date:
@@ -155,6 +155,7 @@ class Repository:
 
     # --- facturi --------------------------------------------------------
     def save_invoice(self, inv: Invoice) -> None:
+        inv.normalize()
         cols = Invoice.column_names()
         placeholders = ", ".join("?" for _ in cols)
         updates = ", ".join(f"{c} = excluded.{c}" for c in cols if c != "month")
@@ -164,15 +165,29 @@ class Repository:
                 f"ON CONFLICT(month) DO UPDATE SET {updates}",
                 tuple(getattr(inv, c) for c in cols),
             )
+            self.conn.execute("DELETE FROM invoice_lines WHERE month = ?", (inv.month,))
+            for pos, ln in enumerate(inv.lines):
+                self.conn.execute(
+                    "INSERT INTO invoice_lines (month, pos, period, index_start, index_end, price) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (inv.month, pos, ln.period, ln.index_start, ln.index_end, ln.price),
+                )
 
     def delete_invoice(self, month: str) -> None:
         with self.conn:
+            self.conn.execute("DELETE FROM invoice_lines WHERE month = ?", (month,))
             self.conn.execute("DELETE FROM invoices WHERE month = ?", (month,))
 
     def invoices(self) -> list[Invoice]:
         cols = Invoice.column_names()
         rows = self.conn.execute(f"SELECT {', '.join(cols)} FROM invoices ORDER BY month").fetchall()
-        return [Invoice(**{c: r[c] for c in cols}) for r in rows]
+        invoices = [Invoice(**{c: r[c] for c in cols}) for r in rows]
+        by_month = {i.month: i for i in invoices}
+        for r in self.conn.execute("SELECT * FROM invoice_lines ORDER BY month, pos"):
+            if r["month"] in by_month:
+                by_month[r["month"]].lines.append(
+                    InvoiceLine(r["index_start"], r["index_end"], r["price"], r["period"]))
+        return invoices
 
     def invoice(self, month: str) -> Invoice | None:
         return next((i for i in self.invoices() if i.month == month), None)

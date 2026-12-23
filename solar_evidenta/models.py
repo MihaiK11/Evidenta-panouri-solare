@@ -25,6 +25,26 @@ class MeterReading:
 
 
 @dataclass
+class InvoiceLine:
+    """Un rând de consum de pe factură. Când tariful se schimbă în timpul lunii,
+    factura are mai multe rânduri (ex. 261 kWh × 3,95 + 40 kWh × 4,99)."""
+    index_start: float | None = None
+    index_end: float | None = None
+    price: float | None = None
+    period: str | None = None   # text liber, ca pe factură: „31.10.2026–26.11.2026”
+
+    @property
+    def kwh(self) -> float | None:
+        if self.index_start is None or self.index_end is None:
+            return None
+        return self.index_end - self.index_start
+
+    @property
+    def cost(self) -> float | None:
+        return self.kwh * self.price if self.kwh is not None and self.price is not None else None
+
+
+@dataclass
 class Invoice:
     month: str  # YYYY-MM
     index_start: float | None = None
@@ -38,20 +58,39 @@ class Invoice:
     compensation_lei: float | None = None
     adjustment_lei: float | None = None
     note: str | None = None
+    lines: list[InvoiceLine] = field(default_factory=list)  # rânduri cu tarife diferite
 
     @classmethod
     def column_names(cls) -> list[str]:
-        return [f.name for f in fields(cls)]
+        """Coloanele din tabelul invoices (rândurile stau în invoice_lines)."""
+        return [f.name for f in fields(cls) if f.name != "lines"]
+
+    def normalize(self) -> None:
+        """Din rânduri completează indexul de început/sfârșit și prețul mediu."""
+        full = [ln for ln in self.lines if ln.kwh is not None]
+        if not full:
+            self.lines = []
+            return
+        self.index_start = full[0].index_start
+        self.index_end = full[-1].index_end
+        kwh = sum(ln.kwh for ln in full)
+        if all(ln.price is not None for ln in full) and kwh:
+            self.buy_price = round(sum(ln.cost for ln in full) / kwh, 4)
 
     # --- valori derivate -------------------------------------------------
     @property
     def consumed_kwh(self) -> float | None:
+        full = [ln.kwh for ln in self.lines if ln.kwh is not None]
+        if full:
+            return sum(full)
         if self.index_start is None or self.index_end is None:
             return None
         return self.index_end - self.index_start
 
     @property
     def cost_lei(self) -> float | None:
+        if self.lines and all(ln.cost is not None for ln in self.lines):
+            return sum(ln.cost for ln in self.lines)
         if self.consumed_kwh is None or self.buy_price is None:
             return None
         return self.consumed_kwh * self.buy_price

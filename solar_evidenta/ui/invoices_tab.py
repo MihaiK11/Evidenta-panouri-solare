@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEd
 
 from ..config import CURRENCY, MONTHS_RO
 from ..core.calculations import Tolerance, month_bounds, previous_month, summarize, summarize_from_repo
-from ..models import Invoice
+from ..models import Invoice, InvoiceLine
 from . import theme
 from .common import MonthPicker, NumField, confirm, fmt
 
@@ -26,18 +26,22 @@ FIELDS = {
                                                        "sfârșit de pe factura trecută)."),
     "index_end": ("Index la sfârșitul lunii", "kWh", "Al doilea index de pe factură."),
     "buy_price": ("Preț energie cumpărată", "lei/kWh", "Tariful pe care îl plătiți pentru 1 kWh luat din rețea."),
-    "injected_kwh": ("kWh achitați de FEE-Nord", "kWh", "„Achitat FEE-Nord (kW)” — energia vândută în rețea."),
-    "sell_price": ("Preț energie vândută", "lei/kWh", "Cât plătește FEE-Nord pentru 1 kWh dat în rețea."),
-    "injected_lei": ("Suma primită", "lei", "„Achitat FEE-Nord (lei)”. Dacă o lași goală, se calculează "
-                                           "kWh × preț."),
+    "injected_kwh": ("kWh vânduți (Cantitate)", "kWh", "Din „Act de achiziție a mărfurilor” FEE-Nord: "
+                                                       "coloana „Cantitate” (kWh)."),
+    "sell_price": ("Preț unitar", "lei/kWh", "Din actul de achiziție: „Preț unitar, lei” — cât plătește "
+                                            "FEE-Nord pentru 1 kWh."),
+    "injected_lei": ("Valoare (suma primită)", "lei", "Din actul de achiziție: „Valoare, lei”. Aceeași sumă apare "
+                                                     "pe factura lunii următoare la „Achitat după efectuarea "
+                                                     "calculului”. Dacă o lași goală, se calculează kWh × preț."),
     "retained_kwh": ("kWh reținuți de FEE-Nord", "kWh", "Energie dată în rețea, dar neplătită (dacă apare pe factură)."),
     "retained_lei": ("Lei reținuți", "lei", "Valoarea energiei reținute."),
     "compensation_lei": ("Compensație de la stat", "lei", "Dacă există pe factură."),
     "adjustment_lei": ("Alte corecții ale soldului", "lei", "Orice altă sumă care schimbă soldul (+ sau −)."),
 }
 SECTIONS = [
-    ("⬇  Energia cumpărată din rețea", "consumed", ["index_start", "index_end", "buy_price"]),
-    ("⬆  Energia vândută în rețea", "injected", ["injected_kwh", "sell_price", "injected_lei"]),
+    ("⬇  Energia cumpărată din rețea", "consumed", []),   # rândurile -> LinesEditor
+    ("⬆  Energia vândută — din „Actul de achiziție” FEE-Nord", "injected",
+     ["injected_kwh", "sell_price", "injected_lei"]),
 ]
 MORE = ["retained_kwh", "retained_lei", "compensation_lei", "adjustment_lei"]
 
@@ -84,6 +88,132 @@ class Section(QFrame):
         self.grid.addWidget(field, self._row, 1)
         self.grid.addWidget(u, self._row, 2)
         self._row += 1
+
+
+class LinesEditor(QWidget):
+    """Rândurile de consum de pe factură. De obicei unul; când tariful se schimbă
+    în timpul lunii, factura are mai multe (fiecare cu indexurile și tariful lui)."""
+    changed = Signal()
+
+    HEAD = ["Perioada (ca pe factură)", "Index început", "Index sfârșit", "Tarif (lei/kWh)", "kWh", "Sumă (lei)", ""]
+
+    def __init__(self):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.grid = QGridLayout()
+        self.grid.setHorizontalSpacing(8)
+        self.grid.setVerticalSpacing(4)
+        for c, h in enumerate(self.HEAD):
+            lbl = QLabel(h)
+            lbl.setObjectName("Muted")
+            self.grid.addWidget(lbl, 0, c)
+        self.grid.setColumnStretch(0, 3)
+        for c in (1, 2, 3):
+            self.grid.setColumnStretch(c, 2)
+        lay.addLayout(self.grid)
+        self.add_btn = QPushButton("＋  Încă un rând (tariful s-a schimbat în timpul lunii)")
+        self.add_btn.setStyleSheet(f"text-align:left; border:none; padding:2px 0; color:{theme.c('accent')}")
+        self.add_btn.clicked.connect(lambda: self.add_row(focus=True))
+        lay.addWidget(self.add_btn)
+        self.rows: list[dict] = []
+
+    def add_row(self, line: InvoiceLine | None = None, focus: bool = False) -> None:
+        line = line or InvoiceLine()
+        if line.index_start is None and self.rows:  # continuă de unde s-a oprit rândul anterior
+            line.index_start = self.rows[-1]["end"].value()
+        r = len(self.rows) + 1
+        period = QLineEdit(line.period or "")
+        period.setPlaceholderText("ex. 31.10–26.11")
+        start, end, price = NumField(), NumField(), NumField()
+        start.setValue(line.index_start)
+        end.setValue(line.index_end)
+        price.setValue(line.price)
+        kwh, cost = QLabel("—"), QLabel("—")
+        for w in (kwh, cost):
+            w.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            w.setMinimumWidth(70)
+        remove = QPushButton("×")
+        remove.setFixedWidth(30)
+        remove.setToolTip("Șterge rândul")
+        row = {"period": period, "start": start, "end": end, "price": price, "kwh": kwh, "cost": cost,
+               "remove": remove}
+        remove.clicked.connect(lambda: self.remove_row(row))
+        for c, key in enumerate(["period", "start", "end", "price", "kwh", "cost", "remove"]):
+            self.grid.addWidget(row[key], r, c)
+        for key in ("start", "end", "price"):
+            row[key].textChanged.connect(self._on_change)
+        period.textChanged.connect(self._on_change)
+        end.textChanged.connect(lambda _t, rw=row: self._chain(rw))
+        self.rows.append(row)
+        self._update_remove_buttons()
+        self._on_change()
+        if focus:
+            (end if start.value() is not None else start).setFocus()
+
+    def _chain(self, row: dict) -> None:
+        """Indexul de sfârșit al unui rând = indexul de început al rândului următor."""
+        i = self.rows.index(row)
+        if i + 1 < len(self.rows):
+            self.rows[i + 1]["start"].setValue(row["end"].value())
+
+    def remove_row(self, row: dict) -> None:
+        if len(self.rows) <= 1:
+            return
+        for w in row.values():
+            self._drop(w)
+        self.rows.remove(row)
+        # re-așază rândurile rămase
+        for r, rw in enumerate(self.rows, start=1):
+            for c, key in enumerate(["period", "start", "end", "price", "kwh", "cost", "remove"]):
+                self.grid.addWidget(rw[key], r, c)
+        self._update_remove_buttons()
+        self._on_change()
+
+    def _drop(self, w: QWidget) -> None:
+        """Scoate un widget din grilă imediat (deleteLater singur îl lasă vizibil până la ștergere)."""
+        self.grid.removeWidget(w)
+        w.hide()
+        w.setParent(None)
+        w.deleteLater()
+
+    def _update_remove_buttons(self) -> None:
+        for rw in self.rows:
+            rw["remove"].setVisible(len(self.rows) > 1)
+
+    def _on_change(self) -> None:
+        for rw, ln in zip(self.rows, self.lines(keep_empty=True)):
+            rw["kwh"].setText(fmt(ln.kwh, 0) if ln.kwh is not None else "—")
+            rw["cost"].setText(fmt(ln.cost) if ln.cost is not None else "—")
+            bad = ln.kwh is not None and ln.kwh < 0
+            rw["kwh"].setStyleSheet(f"color:{theme.c('warn_fg')}" if bad else "")
+        self.changed.emit()
+
+    def set_lines(self, lines: list[InvoiceLine]) -> None:
+        while self.rows:
+            row = self.rows.pop()
+            for w in row.values():
+                self._drop(w)
+        for ln in lines or [InvoiceLine()]:
+            self.add_row(InvoiceLine(ln.index_start, ln.index_end, ln.price, ln.period))
+
+    def lines(self, keep_empty: bool = False) -> list[InvoiceLine]:
+        out = []
+        for rw in self.rows:
+            ln = InvoiceLine(rw["start"].value(), rw["end"].value(), rw["price"].value(),
+                             rw["period"].text().strip() or None)
+            if keep_empty or any(v is not None for v in (ln.index_start, ln.index_end, ln.price)):
+                out.append(ln)
+        return out
+
+    def invalid(self) -> bool:
+        return any(rw[k].text().strip() and rw[k].value() is None
+                   for rw in self.rows for k in ("start", "end", "price"))
+
+    def focus_end(self) -> None:
+        if self.rows:
+            self.rows[-1]["end"].setFocus()
 
 
 class InvoicesTab(QWidget):
@@ -151,6 +281,16 @@ class InvoicesTab(QWidget):
                 f.textChanged.connect(self._recalc)
                 self.inputs[key] = f
                 sec.add_field(key, f)
+            if color == "injected":
+                hint = QLabel("Actul vine de obicei la mijlocul lunii următoare. Trece-l la <b>luna în care "
+                              "s-a produs energia</b> (ex. actul din 18 decembrie → noiembrie).")
+                hint.setObjectName("Muted")
+                hint.setWordWrap(True)
+                sec.lay.insertWidget(1, hint)
+            if color == "consumed":
+                self.lines_editor = LinesEditor()
+                self.lines_editor.changed.connect(self._recalc)
+                sec.lay.insertWidget(1, self.lines_editor)
             self.sections[color] = sec
             ml.addWidget(sec)
         self.inputs["injected_lei"].setPlaceholderText("gol = kWh × preț")
@@ -228,7 +368,7 @@ class InvoicesTab(QWidget):
         rl.addWidget(self.chk_box)
         rl.addStretch()
         split.addWidget(right)
-        split.setSizes([230, 520, 450])
+        split.setSizes([220, 660, 400])
         root.addWidget(split, 1)
 
     # --- listă -----------------------------------------------------------------
@@ -277,6 +417,12 @@ class InvoicesTab(QWidget):
             field.setValue(getattr(inv, key))
         for f in self.inputs.values():
             f.blockSignals(False)
+        lines = inv.lines or ([InvoiceLine(inv.index_start, inv.index_end, inv.buy_price)]
+                              if any(v is not None for v in (inv.index_start, inv.index_end, inv.buy_price))
+                              else [])
+        self.lines_editor.blockSignals(True)
+        self.lines_editor.set_lines(lines)
+        self.lines_editor.blockSignals(False)
         self.note.setText(inv.note or "")
         self._toggle_more(any(getattr(inv, k) for k in MORE))
         self._recalc()
@@ -292,19 +438,22 @@ class InvoicesTab(QWidget):
             last = invoices[-1]
             _, end = month_bounds(last.month)
             y, m = (end.year + 1, 1) if end.month == 12 else (end.year, end.month + 1)
+            last_price = last.lines[-1].price if last.lines else last.buy_price
             inv = Invoice(month=f"{y:04d}-{m:02d}", index_start=last.index_end,
-                          buy_price=last.buy_price, sell_price=last.sell_price)
+                          buy_price=last_price, sell_price=last.sell_price)
         else:
             inv = Invoice(month=previous_month(self.month.value()))
         self.list.clearSelection()
         self.list.setCurrentRow(-1)
         self._fill(inv)
-        self.inputs["index_end"].setFocus()
+        self.lines_editor.focus_end()
 
     def _current(self) -> Invoice:
         inv = Invoice(month=self.month.value(), note=self.note.text().strip() or None)
         for key, field in self.inputs.items():
             setattr(inv, key, field.value())
+        inv.lines = self.lines_editor.lines()
+        inv.normalize()
         return inv
 
     # --- calcule în timp real -------------------------------------------------------
@@ -322,6 +471,8 @@ class InvoicesTab(QWidget):
         # rezultate pe secțiuni
         if inv.consumed_kwh is not None:
             cost = f" → de plată <b>{fmt(inv.cost_lei)} lei</b>" if inv.cost_lei is not None else ""
+            if len(inv.lines) > 1 and inv.buy_price is not None:
+                cost += f" (preț mediu {inv.buy_price:.3f} lei/kWh)".replace(".", ",")
             color = warn if inv.consumed_kwh < 0 else theme.c("text")
             self.sections["consumed"].result.setText(
                 f"<span style='color:{color}'>= Consumat <b>{fmt(inv.consumed_kwh, 0)} kWh</b>{cost}</span>")
@@ -426,6 +577,8 @@ class InvoicesTab(QWidget):
     def _save(self) -> None:
         inv = self._current()
         bad = [FIELDS[k][0] for k, f in self.inputs.items() if f.text().strip() and f.value() is None]
+        if self.lines_editor.invalid():
+            bad.append("rândurile de consum")
         if bad:
             QMessageBox.warning(self, "Factură", "Valori invalide la: " + ", ".join(bad))
             return

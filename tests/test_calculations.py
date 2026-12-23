@@ -95,3 +95,23 @@ def test_production_falls_back_to_app_counter():
     [s] = summarize(["2024-04"], {}, regs, readings, [], today=date(2024, 5, 2))
     assert s.produced_kwh == 265
     assert s.produced_source == "contor aplicație"
+
+
+def test_invoice_with_two_tariffs_like_november_2026(tmp_path):
+    from solar_evidenta.db import Repository, connect
+    from solar_evidenta.models import InvoiceLine
+    inv = Invoice("2026-11", lines=[
+        InvoiceLine(9007, 9268, 3.95, "31.10.2026–26.11.2026"),
+        InvoiceLine(9268, 9308, 4.99, "27.11.2026–30.11.2026"),
+    ])
+    assert inv.consumed_kwh == 301
+    assert inv.cost_lei == pytest.approx(1230.55)
+    repo = Repository(connect(tmp_path / "t.db"))
+    repo.save_invoice(inv)
+    back = repo.invoice("2026-11")
+    assert (back.index_start, back.index_end) == (9007, 9308)
+    assert back.buy_price == pytest.approx(1230.55 / 301, abs=1e-4)
+    assert len(back.lines) == 2 and back.lines[1].price == 4.99
+    assert back.cost_lei == pytest.approx(1230.55)
+    [s] = summarize(["2026-11"], {}, [], [], [back], today=date(2026, 12, 5))
+    assert s.cost_lei == pytest.approx(1230.55)

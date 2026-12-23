@@ -70,6 +70,19 @@ MIGRATIONS: list[str] = [
     UPDATE meter_registers SET name = 'Producție totală (aplicație)'
      WHERE code = 'production' AND name = 'Contor producție panouri';
     """,
+    # 3 — rânduri de consum cu tarife diferite pe aceeași factură
+    """
+    CREATE TABLE invoice_lines (
+        id          INTEGER PRIMARY KEY,
+        month       TEXT NOT NULL REFERENCES invoices(month) ON DELETE CASCADE,
+        pos         INTEGER NOT NULL,
+        period      TEXT,
+        index_start REAL,
+        index_end   REAL,
+        price       REAL,
+        UNIQUE (month, pos)
+    );
+    """,
 ]
 
 
