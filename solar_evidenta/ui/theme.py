@@ -14,7 +14,7 @@ LIGHT = {
     "accent": "#2F6FEB", "accent_text": "#FFFFFF",
     "warn_bg": "#FFEBE9", "warn_fg": "#A40E26", "ok_fg": "#1A7F37",
     "manual_bg": "#FFF4CC", "selected_row": "#DDF4FF", "diff_bg": "#FFE7C2",
-    "produced": "#E8A400", "consumed": "#3E6BB0", "injected": "#2DA44E",
+    "produced": "#E8A400", "consumed": "#CF222E", "injected": "#2DA44E",
 }
 DARK = {
     "window": "#1B1D21", "base": "#23262B", "alt": "#292D33", "card": "#262A30",
@@ -22,7 +22,7 @@ DARK = {
     "accent": "#4C8DFF", "accent_text": "#FFFFFF",
     "warn_bg": "#43262A", "warn_fg": "#FFB3B8", "ok_fg": "#6FDD8B",
     "manual_bg": "#4A4020", "selected_row": "#1F3A5F", "diff_bg": "#5A3D12",
-    "produced": "#F5B400", "consumed": "#6E9BE0", "injected": "#4CC06C",
+    "produced": "#F5B400", "consumed": "#FF7B72", "injected": "#4CC06C",
 }
 
 _current = dict(LIGHT)

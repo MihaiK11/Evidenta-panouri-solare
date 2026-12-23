@@ -112,6 +112,15 @@ class RegisterCard(QFrame):
             self.diff.setStyleSheet(f"color:{theme.c('ok_fg')}")
 
 
+def index_at_start(readings, first: date, days: int = 3):
+    """Indexul la începutul lunii: citirea cea mai apropiată de 1 ale lunii (± câteva zile)."""
+    near = [rd for rd in readings if abs((rd.read_on - first).days) <= days]
+    if not near:
+        return None, None
+    rd = min(near, key=lambda x: (abs((x.read_on - first).days), x.read_on > first))
+    return rd.value, f"citit pe {rd.read_on:%d.%m.%Y}"
+
+
 class MeterTab(QWidget):
     data_changed = Signal()
 
@@ -205,9 +214,10 @@ class MeterTab(QWidget):
         self.running_label.setTextFormat(Qt.RichText)
         rl.addWidget(self.running_label)
         hl.addWidget(self.running)
-        self.table = QTableWidget(0, 8)
+        self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels([
             "Luna",
+            "⬇ Index 1.8.0\nla începutul lunii", "⬆ Index 2.8.0\nla începutul lunii",
             "⬇ Consum\ncontor (kWh)", "⬇ Consum\nfactură (kWh)",
             "⬆ Vândut\ncontor (kWh)", "⬆ Vândut\nfactură (kWh)",
             "☀ Producție\ninvertor", "☀ Producție\ncontor aplicație", "☀ Producție\nsuma zilelor",
@@ -348,9 +358,22 @@ class MeterTab(QWidget):
         groups = [("consumed", ["Contor (consum)", "Factură"]),
                   ("injected", ["Contor (injectat)", "Factură"]),
                   ("produced", ["Invertor (Total)", "Aplicație (contor total)", "Aplicație (suma zilelor)"])]
+        regs = {reg.code: reg.id for reg in self.repo.registers()}
+        by_reg: dict[int, list] = {}
+        for rd in readings:
+            by_reg.setdefault(rd.register_id, []).append(rd)
         for r, s in enumerate(rows):
             self.table.setItem(r, 0, text_item(f"{MONTHS_RO[s.month_no - 1]} {s.year}"))
-            col = 1
+            first = date(s.year, s.month_no, 1)
+            for c, code in ((1, "import"), (2, "export")):
+                value, src = index_at_start(by_reg.get(regs.get(code), []), first)
+                if value is None and code == "import" and s.invoice and s.invoice.index_start is not None:
+                    value, src = s.invoice.index_start, "de pe factura lunii"
+                item = num_item(value, 0 if value is None or float(value).is_integer() else 1)
+                if src:
+                    item.setToolTip(f"Index la începutul lunii: {fmt_reading(value)} ({src})")
+                self.table.setItem(r, c, item)
+            col = 3
             for key, labels in groups:
                 vals = s.sources.get(key, {})
                 for label in labels:

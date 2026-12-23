@@ -10,7 +10,7 @@ from datetime import date
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSplitter,
                                QVBoxLayout, QWidget)
 
@@ -266,11 +266,25 @@ class InvoicesTab(QWidget):
         hf.setPointSize(hf.pointSize() + 2)
         h.setFont(hf)
         head.addWidget(h)
+        prev_btn = QPushButton("◀")
+        prev_btn.setFixedWidth(36)
+        prev_btn.setToolTip("Factura lunii anterioare")
+        prev_btn.clicked.connect(lambda: self._shift_month(-1))
         self.month = MonthPicker()
-        self.month.changed.connect(lambda _: self._recalc())
-        head.addWidget(self.month)
+        self.month.changed.connect(self._month_changed)
+        next_btn = QPushButton("▶")
+        next_btn.setFixedWidth(36)
+        next_btn.setToolTip("Factura lunii următoare")
+        next_btn.clicked.connect(lambda: self._shift_month(1))
+        for w in (prev_btn, self.month, next_btn):
+            head.addWidget(w)
         head.addStretch()
         ml.addLayout(head)
+        # banda care spune clar ce faci: corectezi o factură salvată sau scrii una nouă
+        self.mode_label = QLabel()
+        self.mode_label.setTextFormat(Qt.RichText)
+        self.mode_label.setWordWrap(True)
+        ml.addWidget(self.mode_label)
 
         self.inputs: dict[str, NumField] = {}
         self.sections: dict[str, Section] = {}
@@ -278,7 +292,7 @@ class InvoicesTab(QWidget):
             sec = Section(title, color)
             for key in keys:
                 f = NumField()
-                f.textChanged.connect(self._recalc)
+                f.textChanged.connect(self._edited)
                 self.inputs[key] = f
                 sec.add_field(key, f)
             if color == "injected":
@@ -287,9 +301,15 @@ class InvoicesTab(QWidget):
                 hint.setObjectName("Muted")
                 hint.setWordWrap(True)
                 sec.lay.insertWidget(1, hint)
+                self.nothing_sold = QCheckBox("Luna asta nu s-a primit nimic (n-a venit act — ex. iarna, "
+                                              "fără lumină, totul s-a consumat în casă)")
+                self.nothing_sold.setToolTip("Pune 0 kWh și 0 lei la energia vândută, ca luna să se "
+                                             "calculeze corect (fără să pară că lipsește actul).")
+                self.nothing_sold.toggled.connect(self._nothing_sold_toggled)
+                sec.lay.insertWidget(2, self.nothing_sold)
             if color == "consumed":
                 self.lines_editor = LinesEditor()
-                self.lines_editor.changed.connect(self._recalc)
+                self.lines_editor.changed.connect(self._edited)
                 sec.lay.insertWidget(1, self.lines_editor)
             self.sections[color] = sec
             ml.addWidget(sec)
@@ -303,7 +323,7 @@ class InvoicesTab(QWidget):
         self.more = Section("Altele", "accent")
         for key in MORE:
             f = NumField()
-            f.textChanged.connect(self._recalc)
+            f.textChanged.connect(self._edited)
             self.inputs[key] = f
             self.more.add_field(key, f)
         self.more.setVisible(False)
@@ -311,16 +331,17 @@ class InvoicesTab(QWidget):
 
         self.note = QLineEdit()
         self.note.setPlaceholderText("Notă (opțional)")
+        self.note.textChanged.connect(self._edited)
         ml.addWidget(self.note)
         btns = QHBoxLayout()
         self.del_btn = QPushButton("Șterge factura")
         self.del_btn.clicked.connect(self._delete)
-        save = QPushButton("💾  Salvează factura")
-        save.setProperty("primary", True)
-        save.clicked.connect(self._save)
+        self.save_btn = QPushButton("💾  Salvează factura")
+        self.save_btn.setProperty("primary", True)
+        self.save_btn.clicked.connect(self._save)
         btns.addWidget(self.del_btn)
         btns.addStretch()
-        btns.addWidget(save)
+        btns.addWidget(self.save_btn)
         ml.addLayout(btns)
         ml.addStretch()
         scroll = QScrollArea()
@@ -371,22 +392,68 @@ class InvoicesTab(QWidget):
         split.setSizes([220, 660, 400])
         root.addWidget(split, 1)
 
+        # starea formularului
+        self._loaded_month: str | None = None   # factura salvată afișată; None = factură nouă
+        self._move_from: str | None = None      # factura salvată care se mută pe altă lună
+        self._dirty = False                     # modificări nesalvate
+        self._filling = False
+        self._started = False
+
     # --- listă -----------------------------------------------------------------
     def refresh(self, select: str | None = None) -> None:
-        current = select or (self.list.currentItem().data(Qt.UserRole) if self.list.currentItem() else None)
-        invoices = self.repo.invoices()
+        """Reconstruiește lista fără să piardă factura la care lucrai (și nici modificările)."""
+        self._filling = True
         self.month.set_years(self.repo.years_with_data())
+        self._filling = False
+        if select:
+            inv = self.repo.invoice(select)
+            if inv:
+                self._fill(inv, loaded=True)
+        elif not self._started:
+            invoices = self.repo.invoices()
+            if invoices:
+                self._fill(invoices[-1], loaded=True)
+            else:
+                self.new_invoice()
+        elif self._loaded_month is not None and not self._dirty:
+            inv = self.repo.invoice(self._loaded_month)
+            if inv:
+                self._fill(inv, loaded=True)      # poate s-a schimbat din alt loc
+            else:
+                self.new_invoice()                 # a fost ștearsă
+        self._started = True
+        self._rebuild_list()
+        self._recalc()
+
+    def _rebuild_list(self) -> None:
+        invoices = self.repo.invoices()
         summaries = {s.month: s for s in summarize_from_repo(self.repo, [i.month for i in invoices])} \
             if invoices else {}
         self.list.blockSignals(True)
         self.list.clear()
         bold = QFont(self.list.font())
         bold.setBold(True)
+        current_row = None
+        if self._loaded_month is None:
+            item = QListWidgetItem(f"🆕  {month_label(self.month.value())}\n   factură nouă, nesalvată")
+            item.setData(Qt.UserRole, "__new__")
+            item.setFont(bold)
+            item.setForeground(theme.qc("accent"))
+            self.list.addItem(item)
+            current_row = 0
+        year = None
         for inv in reversed(invoices):
+            if inv.month[:4] != year:
+                year = inv.month[:4]
+                head = QListWidgetItem(f"— {year} —")
+                head.setFlags(Qt.NoItemFlags)
+                head.setFont(bold)
+                head.setForeground(theme.qc("muted"))
+                self.list.addItem(head)
             s = summaries.get(inv.month)
             gain = s.gain_lei if s else None
             mark = "   ⚠ de verificat" if s and s.checks else ""
-            item = QListWidgetItem(f"{month_label(inv.month)}{mark}\n"
+            item = QListWidgetItem(f"{MONTHS_RO[int(inv.month[5:7]) - 1]}{mark}\n"
                                    f"   {_signed(gain) + ' lei' if gain is not None else '—'}")
             item.setData(Qt.UserRole, inv.month)
             if gain is not None:
@@ -394,58 +461,193 @@ class InvoicesTab(QWidget):
             if s and s.checks:
                 item.setToolTip("De verificat:\n" + "\n".join(f"• {c}" for c in s.checks))
             self.list.addItem(item)
-        self.list.blockSignals(False)
-        target = next((i for i in range(self.list.count())
-                       if self.list.item(i).data(Qt.UserRole) == current), 0 if invoices else None)
-        if target is not None:
-            self.list.setCurrentRow(target)
-            self._select(self.list.item(target))
+            if inv.month == self._loaded_month:
+                current_row = self.list.count() - 1
+        if current_row is not None:
+            self.list.setCurrentRow(current_row)
         else:
-            self.new_invoice()
+            self.list.setCurrentRow(-1)
+        self.list.blockSignals(False)
 
     def _select(self, item, _prev=None) -> None:
-        if item:
-            inv = self.repo.invoice(item.data(Qt.UserRole))
-            if inv:
-                self._fill(inv)
+        month = item.data(Qt.UserRole) if item else None
+        if not month or month == "__new__" or month == self._loaded_month:
+            return
+        if not self._discard_ok():
+            self._rebuild_list()                   # rămâne selectată factura de dinainte
+            return
+        inv = self.repo.invoice(month)
+        if inv:
+            self._fill(inv, loaded=True)
+            self._rebuild_list()
 
-    def _fill(self, inv: Invoice) -> None:
-        for f in self.inputs.values():
-            f.blockSignals(True)
+    def _discard_ok(self) -> bool:
+        return not self._dirty or confirm(
+            self, "Modificări nesalvate",
+            f"Ai modificări nesalvate la factura pe "
+            f"{month_label(self._loaded_month or self._shown_new_month()).lower()}. Renunți la ele?")
+
+    def _fill(self, inv: Invoice, loaded: bool) -> None:
+        self._filling = True
         self.month.setValue(inv.month)
         for key, field in self.inputs.items():
             field.setValue(getattr(inv, key))
-        for f in self.inputs.values():
-            f.blockSignals(False)
         lines = inv.lines or ([InvoiceLine(inv.index_start, inv.index_end, inv.buy_price)]
                               if any(v is not None for v in (inv.index_start, inv.index_end, inv.buy_price))
                               else [])
-        self.lines_editor.blockSignals(True)
         self.lines_editor.set_lines(lines)
-        self.lines_editor.blockSignals(False)
         self.note.setText(inv.note or "")
+        nothing = inv.injected_kwh == 0 and not inv.injected_lei
+        self.nothing_sold.setChecked(nothing)
+        self._set_sold_enabled(not nothing)
         self._toggle_more(any(getattr(inv, k) for k in MORE))
+        self._loaded_month = inv.month if loaded else None
+        self._move_from = None
+        self._dirty = False
+        self._filling = False
+        self._update_mode()
         self._recalc()
+
+    def _edited(self, *_args) -> None:
+        if not self._filling and not self._dirty:
+            self._dirty = True
+            self._update_mode()
+        if not self._filling:
+            self._recalc()
+
+    def _update_mode(self) -> None:
+        month = month_label(self.month.value())
+        if self._loaded_month is None:
+            moved = (f" — mutată de pe {month_label(self._move_from).lower()}"
+                     if self._move_from else "")
+            text = f"🆕 &nbsp;<b>Factură NOUĂ pe {month.lower()}</b>{moved} — încă nesalvată"
+            color = theme.c("injected")
+            self.save_btn.setText("💾  Salvează factura nouă")
+            self.del_btn.setText("Renunță")
+        else:
+            text = f"✏️ &nbsp;Corectezi factura <b>salvată</b> pe <b>{month.lower()}</b>"
+            if self._dirty:
+                text += f" — <span style='color:{theme.c('warn_fg')}'>modificări nesalvate</span>"
+            color = theme.c("accent")
+            self.save_btn.setText("💾  Salvează modificările")
+            self.del_btn.setText("Șterge factura")
+        self.mode_label.setText(text)
+        self.mode_label.setStyleSheet(f"background:{theme.c('header')}; border-left:4px solid {color}; "
+                                      "border-radius:4px; padding:7px 10px;")
 
     def _toggle_more(self, show: bool | None = None) -> None:
         show = (not self.more.isVisible()) if show is None else show
         self.more.setVisible(show)
         self.more_btn.setText(("▾" if show else "▸") + "  Mai rar: reținut, compensații, corecții")
 
+    def _set_sold_enabled(self, on: bool) -> None:
+        for key in ("injected_kwh", "sell_price", "injected_lei"):
+            self.inputs[key].setEnabled(on)
+
+    def _nothing_sold_toggled(self, checked: bool) -> None:
+        if self._filling:
+            return
+        self._filling = True
+        if checked:
+            self.inputs["injected_kwh"].setValue(0)
+            self.inputs["injected_lei"].setValue(0)
+        else:
+            self.inputs["injected_kwh"].setValue(None)
+            self.inputs["injected_lei"].setValue(None)
+        self._filling = False
+        self._set_sold_enabled(not checked)
+        self._edited()
+
+    # --- luna facturii ------------------------------------------------------------
+    def _prefilled(self, month: str) -> Invoice:
+        """Factură nouă: indexul de început și prețurile vin din factura de dinainte."""
+        prev = next((i for i in reversed(self.repo.invoices()) if i.month < month), None)
+        if prev is None:
+            return Invoice(month=month)
+        last_price = prev.lines[-1].price if prev.lines else prev.buy_price
+        return Invoice(month=month, index_start=prev.index_end, buy_price=last_price,
+                       sell_price=prev.sell_price)
+
+    def _shift_month(self, delta: int) -> None:
+        y, m = map(int, self.month.value().split("-"))
+        m += delta
+        y, m = y + (m - 1) // 12, (m - 1) % 12 + 1
+        self.month.setValue(f"{y:04d}-{m:02d}")
+
+    def _month_changed(self, month: str) -> None:
+        if self._filling:
+            return
+        if month == self._loaded_month:
+            self._update_mode()
+            self._recalc()
+            return
+        existing = self.repo.invoice(month)
+        back = self._loaded_month or self._shown_new_month()
+        if existing:
+            # există factură pe luna aleasă -> o deschidem
+            if not self._discard_ok():
+                self._set_month_silently(back)
+                return
+            self._fill(existing, loaded=True)
+        elif self._loaded_month is None:
+            # scrii o factură nouă și doar îi alegi luna -> păstrăm ce ai scris
+            if not self.lines_editor.lines():
+                pre = self._prefilled(month)
+                self._filling = True
+                self.lines_editor.set_lines([InvoiceLine(pre.index_start, None, pre.buy_price)]
+                                            if pre.index_start is not None else [])
+                self.inputs["sell_price"].setValue(pre.sell_price)
+                self._filling = False
+            self._update_mode()
+            self._recalc()
+        elif self._dirty:
+            # ai schimbat o factură salvată și alegi o lună fără factură: muți sau începi alta?
+            box = QMessageBox(self)
+            box.setWindowTitle("Altă lună")
+            box.setText(f"Pe {month_label(month).lower()} nu e încă factură.")
+            move = box.addButton(f"Mută factura asta pe {month_label(month).lower()}", QMessageBox.AcceptRole)
+            new = box.addButton(f"Factură nouă pe {month_label(month).lower()}", QMessageBox.ActionRole)
+            box.addButton("Anulează", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is move:
+                self._move_from = self._loaded_month
+                self._loaded_month = None
+                self._update_mode()
+                self._recalc()
+            elif box.clickedButton() is new:
+                self._fill(self._prefilled(month), loaded=False)
+            else:
+                self._set_month_silently(back)
+                return
+        else:
+            self._fill(self._prefilled(month), loaded=False)
+        self._new_month = month if self._loaded_month is None else None
+        self._rebuild_list()
+
+    def _shown_new_month(self) -> str:
+        return getattr(self, "_new_month", None) or self.month.value()
+
+    def _set_month_silently(self, month: str) -> None:
+        self._filling = True
+        self.month.setValue(month)
+        self._filling = False
+
     def new_invoice(self) -> None:
+        if self._started and not self._discard_ok():
+            return
         invoices = self.repo.invoices()
         if invoices:
-            last = invoices[-1]
-            _, end = month_bounds(last.month)
-            y, m = (end.year + 1, 1) if end.month == 12 else (end.year, end.month + 1)
-            last_price = last.lines[-1].price if last.lines else last.buy_price
-            inv = Invoice(month=f"{y:04d}-{m:02d}", index_start=last.index_end,
-                          buy_price=last_price, sell_price=last.sell_price)
+            _, end = month_bounds(invoices[-1].month)
+            month = f"{end.year + (end.month == 12):04d}-{end.month % 12 + 1:02d}"
+            while self.repo.invoice(month):        # nu dăm peste o factură deja salvată
+                y, m = int(month[:4]), int(month[5:7])
+                month = f"{y + (m == 12):04d}-{m % 12 + 1:02d}"
         else:
-            inv = Invoice(month=previous_month(self.month.value()))
-        self.list.clearSelection()
-        self.list.setCurrentRow(-1)
-        self._fill(inv)
+            month = previous_month(f"{date.today():%Y-%m}")
+        self._fill(self._prefilled(month), loaded=False)
+        self._new_month = month
+        if self._started:
+            self._rebuild_list()
         self.lines_editor.focus_end()
 
     def _current(self) -> Invoice:
@@ -582,18 +784,37 @@ class InvoicesTab(QWidget):
         if bad:
             QMessageBox.warning(self, "Factură", "Valori invalide la: " + ", ".join(bad))
             return
-        existing = self.repo.invoice(inv.month)
-        selected = self.list.currentItem().data(Qt.UserRole) if self.list.currentItem() else None
-        if existing and selected != inv.month and not confirm(
+        if self.repo.invoice(inv.month) and inv.month != self._loaded_month and not confirm(
                 self, "Factură existentă", f"Există deja factura pe {month_label(inv.month)}. O înlocuiesc?"):
             return
         self.repo.save_invoice(inv)
+        if self._move_from and self._move_from != inv.month:
+            self.repo.delete_invoice(self._move_from)
+        self._dirty = False
         self.refresh(select=inv.month)
         self.data_changed.emit()
 
     def _delete(self) -> None:
-        month = self.month.value()
-        if self.repo.invoice(month) and confirm(self, "Șterge", f"Ștergi factura pe {month_label(month)}?"):
+        if self._loaded_month is None:            # factură nouă, nesalvată: „Renunță”
+            if not self._discard_ok():
+                return
+            self._dirty = False
+            invoices = self.repo.invoices()
+            target = self._move_from or (invoices[-1].month if invoices else None)
+            if target:
+                self.refresh(select=target)
+            else:
+                self.new_invoice()
+            return
+        month = self._loaded_month
+        if confirm(self, "Șterge", f"Ștergi factura pe {month_label(month)}?"):
             self.repo.delete_invoice(month)
-            self.refresh()
+            self._dirty = False
+            invoices = self.repo.invoices()
+            if invoices:
+                self.refresh(select=invoices[-1].month)
+            else:
+                self._loaded_month = None
+                self.new_invoice()
+                self._rebuild_list()
             self.data_changed.emit()

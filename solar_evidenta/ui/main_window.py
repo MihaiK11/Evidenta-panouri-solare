@@ -6,19 +6,21 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QApplication, QFileDialog, QMainWindow, QMessageBox, QProgressDialog,
-                               QTabWidget)
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                               QMainWindow, QMessageBox, QProgressDialog, QTabWidget)
 
 from .. import __version__
 from ..config import APP_TITLE, db_path
-from ..exporters.excel_report import export_report
+from ..exporters.excel_report import export_month, export_report, export_year
 from ..importers.csv_production import import_csv
 from ..importers.excel_legacy import import_workbook
 from ..integrations.solarman import SolarmanError, sync_production
 from .. import updater
 from .invoices_tab import InvoicesTab
 from . import theme
+from .common import MonthPicker, YearCombo
 from .meter_tab import MeterTab
+from .payback_tab import PaybackTab
 from .production_tab import ProductionTab
 from .settings_dialog import SettingsDialog, make_client
 from .summary_tab import SummaryTab
@@ -83,10 +85,12 @@ class MainWindow(QMainWindow):
         self.production = ProductionTab(repo)
         self.meter = MeterTab(repo)
         self.invoices = InvoicesTab(repo)
+        self.payback = PaybackTab(repo)
         self.tabs.addTab(self.summary, "📊  Sumar")
         self.tabs.addTab(self.meter, "🔢  Contor")
         self.tabs.addTab(self.invoices, "🧾  Facturi")
         self.tabs.addTab(self.production, "☀️  Producție")
+        self.tabs.addTab(self.payback, "💰  Amortizare")
         self.setCentralWidget(self.tabs)
 
         for tab in (self.production, self.meter, self.invoices):
@@ -113,7 +117,10 @@ class MainWindow(QMainWindow):
         f = self.menuBar().addMenu("&Fișier")
         act(f, "Importă Excel-ul vechi…", self.import_excel)
         act(f, "Importă producție din CSV…", self.import_csv)
-        act(f, "Exportă raport Excel…", self.export_excel, "Ctrl+E")
+        ex = f.addMenu("Exportă în Excel")
+        act(ex, "Tot (toți anii)…", self.export_excel, "Ctrl+E")
+        act(ex, "Un an…", self.export_year)
+        act(ex, "O lună…", self.export_month)
         f.addSeparator()
         act(f, "Copie de siguranță a bazei de date…", self.backup)
         f.addSeparator()
@@ -238,7 +245,7 @@ class MainWindow(QMainWindow):
         self.tabs.currentWidget().refresh()
 
     def refresh_all(self) -> None:
-        for tab in (self.summary, self.production, self.meter, self.invoices):
+        for tab in (self.summary, self.production, self.meter, self.invoices, self.payback):
             tab.refresh()
 
     # --- acțiuni ------------------------------------------------------------
@@ -308,6 +315,46 @@ class MainWindow(QMainWindow):
         if path:
             export_report(self.repo, path)
             self.statusBar().showMessage(f"Raport salvat: {path}", 8000)
+
+    def _ask_period(self, title: str, widget) -> bool:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        form = QFormLayout(dlg)
+        form.addRow("Alege:", widget)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Exportă")
+        buttons.button(QDialogButtonBox.Cancel).setText("Renunță")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        return dlg.exec() == QDialog.Accepted
+
+    def _save_path(self, name: str) -> str | None:
+        path, _ = QFileDialog.getSaveFileName(self, "Salvează raportul", str(Path.home() / f"{name}.xlsx"),
+                                              "Excel (*.xlsx)")
+        return path or None
+
+    def export_year(self) -> None:
+        combo = YearCombo()
+        combo.set_years(self.repo.years_with_data())
+        combo.set_year(date.today().year)
+        if self._ask_period("Export pe un an", combo):
+            path = self._save_path(f"Evidenta solar {combo.year()}")
+            if path:
+                export_year(self.repo, path, combo.year())
+                self.statusBar().showMessage(f"Raport salvat: {path}", 8000)
+
+    def export_month(self) -> None:
+        picker = MonthPicker()
+        picker.set_years(self.repo.years_with_data())
+        y, m = date.today().year, date.today().month - 1
+        picker.setValue(f"{y - (m == 0):04d}-{(m - 1) % 12 + 1:02d}")   # luna trecută
+        if self._ask_period("Export pe o lună", picker):
+            month = picker.value()
+            path = self._save_path(f"Evidenta solar {month}")
+            if path:
+                export_month(self.repo, path, month)
+                self.statusBar().showMessage(f"Raport salvat: {path}", 8000)
 
     def backup(self) -> None:
         default = str(Path.home() / f"solar-backup-{date.today():%Y-%m-%d}.db")

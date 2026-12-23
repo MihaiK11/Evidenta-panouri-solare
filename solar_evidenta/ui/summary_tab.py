@@ -30,9 +30,9 @@ COLUMNS = [
      "Dacă nu sunt date pe zile, se folosește diferența contorului „Total” de pe ecranul invertorului, "
      "apoi a contorului total din aplicație (citite la început și sfârșit de lună, tab-ul Contor)."
      "<br><br><b>Dacă sursele diferă</b> (suma zilelor ≠ invertor sau aplicație), celula e portocalie."),
-    ("self", "Folosit direct\nîn casă", "self_consumed_kwh", None,
+    ("self", "Folosit direct\nde casă", "self_consumed_kwh", None,
      "Energie din panouri consumată direct în casă, ziua.",
-     "<b>Folosit direct în casă (kWh)</b><br>Energia produsă de panouri și consumată imediat în casă, "
+     "<b>Folosit direct de casă (kWh)</b><br>Energia produsă de panouri și consumată imediat în casă, "
      "în timpul zilei. Nu trece prin rețea, deci <b>nu apare pe factură și nu se plătește</b>."
      "<br><br><b>Calcul:</b> Produs de panouri − Vândut în rețea."
      "<br><br>Dacă iese negativ, una dintre cifre e greșită (de obicei producția din aplicație "
@@ -243,7 +243,7 @@ class SummaryTab(QWidget):
             "self": Card("Folosit direct în casă", "produced"),
             "injected": Card("Vândut în rețea", "injected"),
             "consumed": Card("Cumpărat din rețea", "consumed"),
-            "house": Card("Consum total casă", "consumed"),
+            "house": Card("Consum total casă", "accent"),
             "balance": Card("Sold cumulat (FEE-Nord)", "accent"),
         }
         for i, card in enumerate(self.cards.values()):

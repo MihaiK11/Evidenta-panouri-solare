@@ -11,11 +11,11 @@ import calendar
 from datetime import date, timedelta
 
 from PySide6.QtCharts import QBarCategoryAxis, QBarSeries, QBarSet, QChart, QChartView, QValueAxis
-from PySide6.QtCore import QMargins, QRect, Qt, Signal
+from PySide6.QtCore import QMargins, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QDateEdit, QDialog, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-                               QPushButton, QSplitter, QStyle, QStyledItemDelegate, QTableWidget,
+                               QPushButton, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..config import MONTHS_RO
@@ -25,7 +25,8 @@ from .common import (MonthPicker, NumField, confirm, date_to_qdate, fmt, num_ite
                      qdate_to_date, text_item)
 from .summary_tab import Card
 
-SOURCES = {"solarman": "Solarman", "manual": "introdus manual", "excel": "Excel vechi", "csv": "CSV"}
+SOURCES = {"solarman": "Solarman", "manual": "introdus manual", "excel": "Excel vechi", "csv": "CSV",
+           "dark": "fără lumină (0)"}
 WEEKDAYS = ["Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă", "Duminică"]
 ROLE_DATE = Qt.UserRole
 ROLE_KWH = Qt.UserRole + 1
@@ -105,7 +106,12 @@ class DayDelegate(QStyledItemDelegate):
         big.setPointSizeF(option.font.pointSizeF() * 1.25)
         big.setBold(True)
         painter.setFont(big)
-        if kwh is not None:
+        if src == "dark":
+            painter.setPen(theme.qc("muted"))
+            painter.drawText(rect.adjusted(0, 0, 0, -12), Qt.AlignCenter, "0")
+            painter.setFont(small)
+            painter.drawText(rect.adjusted(0, 0, 0, -6), Qt.AlignHCenter | Qt.AlignBottom, "🌙 fără lumină")
+        elif kwh is not None:
             painter.setPen(theme.qc("text"))
             painter.drawText(rect.adjusted(0, 8, 0, 0), Qt.AlignCenter, f"{kwh:.2f}".replace(".", ","))
         elif d < date.today():
@@ -209,8 +215,9 @@ class ProductionTab(QWidget):
         self.c_avg = Card("Medie pe zi", "produced")
         self.c_best = Card("Cea mai bună zi", "injected")
         self.c_days = Card("Zile cu date", "accent")
-        self.c_cmp = Card("Față de anul trecut", "consumed")
+        self.c_cmp = Card("Față de anul trecut", "accent")
         for card in (self.c_total, self.c_avg, self.c_best, self.c_days, self.c_cmp):
+            card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)   # nu cresc pe ecran mare
             cards.addWidget(card)
         root.addLayout(cards)
 
@@ -226,7 +233,8 @@ class ProductionTab(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(7, QHeaderView.Fixed)
         self.table.setColumnWidth(7, 90)
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        self.table.verticalHeader().setMinimumSectionSize(40)
         self.table.setShowGrid(False)
         # calendarul încape mereu întreg: fără derulare automată la click (altfel „sare” puțin)
         self.table.setAutoScroll(False)
@@ -293,6 +301,14 @@ class ProductionTab(QWidget):
         self.check_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.check_label.setFixedHeight(self.check_label.fontMetrics().lineSpacing() * 5 + 6)
         ckl.addWidget(self.check_label)
+        self.dark_btn = QPushButton()
+        self.dark_btn.setFlat(True)
+        self.dark_btn.setStyleSheet(f"text-align:left; border:none; padding:2px 0; color:{theme.c('accent')}")
+        self.dark_btn.setToolTip("Iarna, în zilele fără lumină, invertorul nu pornește și aplicația nu trimite "
+                                 "nimic. Pune 0 la zilele astea ca să nu mai apară ca lipsă.\n"
+                                 "Dacă Solarman aduce totuși date pentru ele, le înlocuiește.")
+        self.dark_btn.clicked.connect(self._fill_dark_days)
+        ckl.addWidget(self.dark_btn)
         sl.addWidget(check)
 
         self.day_info = QLabel("")
@@ -361,6 +377,7 @@ class ProductionTab(QWidget):
         self.table.blockSignals(False)
         if keep.isValid() and self.table.item(keep.row(), keep.column()).data(ROLE_DATE):
             self.table.setCurrentCell(keep.row(), keep.column())
+        self._fit_calendar()
         self._stats(first, last)
         self._chart(first, last)
         self._checks(month, first, last)
@@ -414,7 +431,11 @@ class ProductionTab(QWidget):
                 lines.append(f"<span style='color:{ok}'>✓ Suma zilelor se potrivește cu {name}</span>")
         missing = [first + timedelta(days=i) for i in range(last.day)
                    if first + timedelta(days=i) < date.today() and first + timedelta(days=i) not in self.data]
+        self._missing = missing
+        self.dark_btn.setVisible(bool(missing))
         if missing:
+            self.dark_btn.setText(f"🌙  N-a fost lumină în zilele astea? Pune 0 la cele {len(missing)} zile lipsă"
+                                  if len(missing) > 1 else "🌙  N-a fost lumină în ziua asta? Pune 0")
             shown = ", ".join(f"{d.day}" for d in missing[:12]) + ("…" if len(missing) > 12 else "")
             lines.append(f"<span style='color:{warn}'>⚠ Lipsesc zilele: {shown}</span>")
         elif self.data:
@@ -426,6 +447,38 @@ class ProductionTab(QWidget):
             lines.append(f"<span style='color:{muted}'>Sursa: "
                          + " • ".join(f"{SOURCES.get(k, k)} {n} zile" for k, n in counts.items()) + "</span>")
         self.check_label.setText("<br>".join(lines))
+
+    def _fill_dark_days(self) -> None:
+        days = getattr(self, "_missing", [])
+        if not days:
+            return
+        listed = ", ".join(f"{d:%d.%m}" for d in days[:15]) + ("…" if len(days) > 15 else "")
+        if not confirm(self, "Zile fără lumină",
+                       f"Pun 0 kWh (fără lumină) la {len(days)} zile: {listed}?\n\n"
+                       "Dacă mai târziu Solarman aduce date pentru ele, valorile reale le înlocuiesc."):
+            return
+        self.repo.upsert_production_many([(d, 0.0) for d in days], source="dark")
+        self.refresh()
+        self.data_changed.emit()
+
+    # --- calendarul se potrivește mereu în spațiul disponibil ----------------------
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self._fit_calendar)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._fit_calendar)
+
+    def _fit_calendar(self) -> None:
+        rows = [r for r in range(6) if not self.table.isRowHidden(r)]
+        if not rows:
+            return
+        avail = self.table.viewport().height()
+        h = max(40, avail // len(rows))
+        for r in rows:
+            if self.table.rowHeight(r) != h:
+                self.table.setRowHeight(r, h)
 
     def _stats(self, first: date, last: date) -> None:
         values = {d: v for d, (v, _) in self.data.items()}
