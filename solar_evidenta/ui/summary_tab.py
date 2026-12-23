@@ -27,9 +27,9 @@ COLUMNS = [
      "Câți kWh au produs panourile.",
      "<b>Produs de panouri (kWh)</b><br>Toată energia produsă de panouri în lună."
      "<br><br><b>De unde se ia:</b> din aplicația SOLARMAN — suma producției pe zile. "
-     "Dacă nu sunt date pe zile, se folosește diferența contorului total din aplicație "
-     "(„Date energie produsă aplicație”, început și sfârșit de lună)."
-     "<br><br><b>Dacă sursele diferă</b> (suma zilelor ≠ contorul aplicației), celula e portocalie."),
+     "Dacă nu sunt date pe zile, se folosește diferența contorului „Total” de pe ecranul invertorului, "
+     "apoi a contorului total din aplicație (citite la început și sfârșit de lună, tab-ul Contor)."
+     "<br><br><b>Dacă sursele diferă</b> (suma zilelor ≠ invertor sau aplicație), celula e portocalie."),
     ("self", "Folosit direct\nîn casă", "self_consumed_kwh", None,
      "Energie din panouri consumată direct în casă, ziua.",
      "<b>Folosit direct în casă (kWh)</b><br>Energia produsă de panouri și consumată imediat în casă, "

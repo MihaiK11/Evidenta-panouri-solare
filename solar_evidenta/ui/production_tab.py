@@ -291,7 +291,7 @@ class ProductionTab(QWidget):
         self.check_label.setTextFormat(Qt.RichText)
         self.check_label.setWordWrap(True)
         self.check_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        self.check_label.setFixedHeight(self.check_label.fontMetrics().lineSpacing() * 4 + 6)
+        self.check_label.setFixedHeight(self.check_label.fontMetrics().lineSpacing() * 5 + 6)
         ckl.addWidget(self.check_label)
         sl.addWidget(check)
 
@@ -397,15 +397,21 @@ class ProductionTab(QWidget):
         lines = []
         [s] = summarize_from_repo(self.repo, [month])
         vals = s.sources.get("produced", {})
-        days_sum, counter = vals.get("Aplicație (suma zilelor)"), vals.get("Aplicație (contor total)")
-        if counter is None:
-            lines.append(f"<span style='color:{muted}'>– Contorul total din aplicație nu e notat pentru "
-                         "luna asta (tab-ul Contor)</span>")
-        elif "produced" in s.mismatches:
-            lines.append(f"<span style='color:{warn}'>⚠ Suma zilelor {fmt(days_sum or 0)} kWh ≠ contorul "
-                         f"aplicației {fmt(counter)} kWh (diferență {fmt(abs((days_sum or 0) - counter))})</span>")
-        else:
-            lines.append(f"<span style='color:{ok}'>✓ Suma zilelor se potrivește cu contorul aplicației</span>")
+        days_sum = vals.get("Aplicație (suma zilelor)")
+        for label, name in (("Invertor (Total)", "contorul invertorului"),
+                            ("Aplicație (contor total)", "contorul aplicației")):
+            counter = vals.get(label)
+            if counter is None:
+                lines.append(f"<span style='color:{muted}'>– {name[0].upper() + name[1:]} nu e notat pentru "
+                             "luna asta (tab-ul Contor)</span>")
+            elif days_sum is None:
+                lines.append(f"<span style='color:{muted}'>– {name[0].upper() + name[1:]}: "
+                             f"{fmt(counter)} kWh în lună</span>")
+            elif abs(days_sum - counter) > max(2, counter * 0.02):
+                lines.append(f"<span style='color:{warn}'>⚠ Suma zilelor {fmt(days_sum)} kWh ≠ {name} "
+                             f"{fmt(counter)} kWh (diferență {fmt(abs(days_sum - counter))})</span>")
+            else:
+                lines.append(f"<span style='color:{ok}'>✓ Suma zilelor se potrivește cu {name}</span>")
         missing = [first + timedelta(days=i) for i in range(last.day)
                    if first + timedelta(days=i) < date.today() and first + timedelta(days=i) not in self.data]
         if missing:

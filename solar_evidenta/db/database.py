@@ -83,6 +83,14 @@ MIGRATIONS: list[str] = [
         UNIQUE (month, pos)
     );
     """,
+    # 4 — contorul de producție de pe ecranul invertorului („Total: … kWh”)
+    """
+    UPDATE meter_registers SET code = 'inverter', kind = 'production'
+     WHERE code = 'total_invertor'
+       AND NOT EXISTS (SELECT 1 FROM meter_registers WHERE code = 'inverter');
+    INSERT OR IGNORE INTO meter_registers (code, name, kind, sort)
+        VALUES ('inverter', 'Total invertor (ecranul invertorului)', 'production', 4);
+    """,
 ]
 
 

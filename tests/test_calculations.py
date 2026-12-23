@@ -115,3 +115,21 @@ def test_invoice_with_two_tariffs_like_november_2026(tmp_path):
     assert back.cost_lei == pytest.approx(1230.55)
     [s] = summarize(["2026-11"], {}, [], [], [back], today=date(2026, 12, 5))
     assert s.cost_lei == pytest.approx(1230.55)
+
+
+def test_inverter_and_app_counters_are_separate_sources():
+    regs = [MeterRegister(3, "production", "Aplicație", "production"),
+            MeterRegister(4, "inverter", "Invertor", "production")]
+    readings = [MeterReading(3, date(2026, 12, 1), 19000), MeterReading(3, date(2027, 1, 1), 19300),
+                MeterReading(4, date(2026, 12, 1), 26800), MeterReading(4, date(2027, 1, 1), 27100)]
+    [s] = summarize(["2026-12"], {}, regs, readings, [], today=date(2027, 1, 2))
+    assert s.produced_kwh == 300 and s.produced_source == "contor invertor"   # nu 600 (nu se adună)
+    assert s.sources["produced"] == {"Aplicație (contor total)": 300, "Invertor (Total)": 300}
+    assert "produced" not in s.mismatches
+
+
+def test_inverter_register_is_created_by_migration(tmp_path):
+    from solar_evidenta.db import Repository, connect
+    repo = Repository(connect(tmp_path / "t.db"))
+    reg = repo.register_by_code("inverter")
+    assert reg is not None and reg.kind == "production"

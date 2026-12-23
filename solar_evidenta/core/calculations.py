@@ -117,20 +117,31 @@ def summarize(
         first, last = month_bounds(month)
         s = MonthSummary(month=month, days_in_month=last.day)
 
-        # contor (inclusiv contorul total de producție din aplicație)
+        # contor: consumul / injectarea se adună pe tip; contoarele de producție
+        # (aplicație, invertor) se țin separat — sunt două surse pentru același lucru
+        by_code: dict[str, float] = {}
         for reg in registers:
             delta = meter_delta(by_register.get(reg.id, []), month)
-            if delta is not None:
+            if delta is None:
+                continue
+            by_code[reg.code] = delta
+            if reg.kind != "production":
                 s.meter_deltas[reg.kind] = s.meter_deltas.get(reg.kind, 0.0) + delta
+        app_counter, inverter = by_code.get("production"), by_code.get("inverter")
+        if app_counter is not None or inverter is not None:
+            s.meter_deltas["production"] = app_counter if app_counter is not None else inverter
 
-        # producție: suma zilelor; dacă nu sunt zile, diferența contorului din aplicație
+        # producție: suma zilelor; fără zile -> contorul invertorului, apoi cel din aplicație
         days = {d: v for d, v in production.items() if first <= d <= last}
         s.production_days = len(days)
         if days:
             s.produced_kwh = round(sum(days.values()), 3)
             s.produced_source = "zile"
-        elif "production" in s.meter_deltas:
-            s.produced_kwh = s.meter_deltas["production"]
+        elif inverter is not None:
+            s.produced_kwh = inverter
+            s.produced_source = "contor invertor"
+        elif app_counter is not None:
+            s.produced_kwh = app_counter
             s.produced_source = "contor aplicație"
 
         # factură
@@ -177,7 +188,8 @@ def summarize(
                 s.sources.setdefault(key, {})[label] = value
         if days:
             add("produced", "Aplicație (suma zilelor)", round(sum(days.values()), 2))
-        add("produced", "Aplicație (contor total)", s.meter_deltas.get("production"))
+        add("produced", "Aplicație (contor total)", app_counter)
+        add("produced", "Invertor (Total)", inverter)
         add("consumed", "Factură", inv.consumed_kwh if inv else None)
         add("consumed", "Contor (consum)", s.meter_deltas.get("import"))
         add("injected", "Factură", inv.injected_total_kwh if inv else None)
@@ -188,12 +200,11 @@ def summarize(
                 if tol.exceeded(hi, lo):
                     s.mismatches[key] = " • ".join(f"{k}: {_fmt(v)} kWh" for k, v in vals.items()) \
                         + f"  (diferență {_fmt(hi - lo)} kWh)"
+        s_checks_extra = []
         if "produced" in s.mismatches and s.production_days == s.days_in_month:
             vals = s.sources["produced"]
-            s_checks_extra = [f"Producție: suma zilelor {_fmt(vals.get('Aplicație (suma zilelor)', 0))} kWh ≠ "
-                              f"contorul aplicației {_fmt(vals.get('Aplicație (contor total)', 0))} kWh"]
-        else:
-            s_checks_extra = []
+            s_checks_extra = ["Producția diferă între surse: "
+                              + ", ".join(f"{k.lower()} {_fmt(v)} kWh" for k, v in vals.items())]
 
         s.checks = _checks(s, inv, prev_invoice, tol, today) + s_checks_extra
         if inv:

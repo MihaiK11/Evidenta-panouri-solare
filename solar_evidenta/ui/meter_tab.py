@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QDialog
 
 from ..config import MONTHS_RO
 from ..core.calculations import month_key, summarize_from_repo
+from ..core.running import NORMAL_CAUSES, describe_difference, running_month
 from ..models import MeterReading
 from . import theme
 from .common import NumField, confirm, date_to_qdate, fmt, num_item, qdate_to_date, text_item
@@ -38,6 +39,16 @@ HELP = {
     "other": "",
 }
 SOURCE = {"production": "Din aplicația Solarman"}
+# după codul registrului (au prioritate față de tip)
+HELP_BY_CODE = {
+    "inverter": "Pe ecranul invertorului: apasă ˅ până apare\n„Total: … kWh” (nu „Today”).",
+}
+SOURCE_BY_CODE = {"inverter": "De pe ecranul invertorului"}
+
+
+def fmt_reading(v: float) -> str:
+    """Citirile se afișează cum apar pe ecran: cu zecimale doar dacă au."""
+    return fmt(v, 0 if float(v).is_integer() else 3)
 
 
 class RegisterCard(QFrame):
@@ -57,16 +68,17 @@ class RegisterCard(QFrame):
         f.setPointSize(f.pointSize() + 1)
         title.setFont(f)
         lay.addWidget(title)
-        src = QLabel(SOURCE.get(reg.kind, "De pe contorul electric"))
+        src = QLabel(SOURCE_BY_CODE.get(reg.code) or SOURCE.get(reg.kind, "De pe contorul electric"))
         src.setObjectName("CardSub")
         lay.addWidget(src)
-        if HELP.get(reg.kind):
-            hl = QLabel(HELP[reg.kind])
+        help_text = HELP_BY_CODE.get(reg.code) or HELP.get(reg.kind)
+        if help_text:
+            hl = QLabel(help_text)
             hl.setObjectName("Muted")
             hl.setWordWrap(True)
             lay.addWidget(hl)
         lay.addSpacing(4)
-        self.last_label = QLabel(f"Ultima citire: <b>{fmt(last.value, 0)}</b> pe {last.read_on:%d.%m.%Y}"
+        self.last_label = QLabel(f"Ultima citire: <b>{fmt_reading(last.value)}</b> pe {last.read_on:%d.%m.%Y}"
                                  if last else "Nicio citire încă")
         lay.addWidget(self.last_label)
         self.field = NumField("scrie cifra de acum")
@@ -147,6 +159,10 @@ class MeterTab(QWidget):
         self.date.dateChanged.connect(lambda _: [c.update_diff() for c in self.cards])
         bar.addWidget(self.date)
         bar.addStretch()
+        guide_btn = QPushButton("📖  Cum citesc contorul")
+        guide_btn.setToolTip("Ce înseamnă codurile de pe ecranul contorului (1.8.0, 2.8.0, F.F.0 …)")
+        guide_btn.clicked.connect(lambda: MeterGuideDialog(self).exec())
+        bar.addWidget(guide_btn)
         reg_btn = QPushButton("⚙  Ce se citește…")
         reg_btn.setToolTip("Adaugă, redenumește sau ascunde cifrele de citit")
         reg_btn.clicked.connect(self._edit_registers)
@@ -179,12 +195,22 @@ class MeterTab(QWidget):
         self.raw_btn.clicked.connect(self._show_raw)
         hbar.addWidget(self.raw_btn)
         hl.addLayout(hbar)
-        self.table = QTableWidget(0, 7)
+        # luna în curs: ce arată citirile de până acum, înainte de factură
+        self.running = QFrame()
+        self.running.setObjectName("Card")
+        rl = QVBoxLayout(self.running)
+        rl.setContentsMargins(16, 10, 16, 10)
+        self.running_label = QLabel()
+        self.running_label.setWordWrap(True)
+        self.running_label.setTextFormat(Qt.RichText)
+        rl.addWidget(self.running_label)
+        hl.addWidget(self.running)
+        self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels([
             "Luna",
             "⬇ Consum\ncontor (kWh)", "⬇ Consum\nfactură (kWh)",
             "⬆ Vândut\ncontor (kWh)", "⬆ Vândut\nfactură (kWh)",
-            "☀ Producție\ncontor aplicație", "☀ Producție\nsuma zilelor",
+            "☀ Producție\ninvertor", "☀ Producție\ncontor aplicație", "☀ Producție\nsuma zilelor",
         ])
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -193,8 +219,8 @@ class MeterTab(QWidget):
         self.table.setAlternatingRowColors(True)
         hl.addWidget(self.table, 1)
         legend = QLabel("Fiecare cifră = diferența dintre citirea de la începutul lunii și cea de la "
-                        "începutul lunii următoare. Portocaliu = contorul și factura (sau aplicația) "
-                        "nu se potrivesc — ține mouse-ul pe celulă.")
+                        "începutul lunii următoare. Verde = sursele se potrivesc, portocaliu = diferă mai "
+                        "mult decât toleranța din Setări. Ține mouse-ul pe celulă ca să vezi cu cât și de ce.")
         legend.setObjectName("Muted")
         legend.setWordWrap(True)
         hl.addWidget(legend)
@@ -250,7 +276,61 @@ class MeterTab(QWidget):
                                 f"{' — întârziată' if late else ''}</span>")
         else:
             self.status.setText("Încă nu ai nicio citire.")
+        self._fill_running(readings)
         self._fill_months(readings)
+
+    def _fill_running(self, readings) -> None:
+        today = date.today()
+        first = date(today.year, today.month, 1)
+        prod = {d: v for d, (v, _s) in self.repo.production_between(first, today).items()}
+        rm = running_month(self.repo.registers(), readings, self.repo.invoices(), prod, today)
+        self.running.setVisible(not rm.empty)
+        if rm.empty:
+            return
+        n = rm.days_in_month
+        muted = theme.c("muted")
+
+        def row(icon, name, v, extra=""):
+            if v is None:
+                return f"<tr><td>{icon} {name}</td><td colspan=2 style='color:{muted}'>—</td></tr>"
+            proj = v.projected(n)
+            rate = (f"{fmt(v.per_day, 1)} kWh/zi → <b>~{fmt(proj, 0)} kWh</b> pe toată luna"
+                    if proj is not None else "")
+            return (f"<tr><td>{icon} {name}</td>"
+                    f"<td align=right><b>{fmt(v.kwh, 0)} kWh</b></td>"
+                    f"<td style='color:{muted}'>&nbsp;&nbsp;{v.start:%d.%m} → {v.end:%d.%m} "
+                    f"({v.days} zile){extra}</td><td>&nbsp;&nbsp;{rate}</td></tr>")
+
+        sc = rm.self_consumed_kwh
+        rows = [row("⬇", "Luat din rețea", rm.consumed),
+                row("⬆", "Dat în rețea", rm.injected),
+                row("☀", "Produs de panouri", rm.produced)]
+        if rm.produced is None and rm.produced_days_kwh is not None and rm.injected is not None:
+            rows.append(f"<tr><td>☀ Produs (aplicație, zile)</td><td align=right><b>"
+                        f"{fmt(rm.produced_days_kwh, 0)} kWh</b></td><td style='color:{muted}'>&nbsp;&nbsp;"
+                        f"{rm.produced_days_count} zile cu date</td><td></td></tr>")
+        if sc is not None:
+            rows.append(f"<tr><td>🏠 Folosit direct în casă</td><td align=right><b>{fmt(sc, 0)} kWh</b>"
+                        f"</td><td style='color:{muted}'>&nbsp;&nbsp;produs − dat în rețea</td><td></td></tr>")
+        money = []
+        if rm.est_cost_lei is not None:
+            money.append(f"plătim ~<b>{fmt(rm.est_cost_lei, 0)} lei</b> (× {fmt(rm.buy_price, 2)})")
+        if rm.est_income_lei is not None:
+            money.append(f"primim ~<b>{fmt(rm.est_income_lei, 0)} lei</b> (× {fmt(rm.sell_price, 2)})")
+        if rm.est_saving_lei is not None:
+            money.append(f"economisim ~<b>{fmt(rm.est_saving_lei, 0)} lei</b>")
+        html = (f"<b>Luna în curs — {MONTHS_RO[today.month - 1].lower()} {today.year}</b> "
+                f"<span style='color:{muted}'>(din citirile de până acum, înainte de factură)</span>"
+                f"<table cellspacing=2 style='margin-top:4px'>{''.join(rows)}</table>")
+        if money:
+            html += "<div style='margin-top:4px'>Estimare pe toată luna: " + ", ".join(money)
+            if rm.est_gain_lei is not None and rm.est_income_lei is not None:
+                color = theme.c("ok_fg" if rm.est_gain_lei >= 0 else "warn_fg")
+                html += (f" → ieșim în plus ~<b style='color:{color}'>{fmt(rm.est_gain_lei, 0)} lei</b>")
+            html += "</div>"
+        if rm.notes:
+            html += f"<div style='color:{muted}; margin-top:4px'>" + "<br>".join("ⓘ " + x for x in rm.notes) + "</div>"
+        self.running_label.setText(html)
 
     def _fill_months(self, readings) -> None:
         if not readings:
@@ -265,22 +345,26 @@ class MeterTab(QWidget):
         rows = [s for s in summarize_from_repo(self.repo, months) if s.meter_deltas or s.invoice]
         rows.reverse()
         self.table.setRowCount(len(rows))
-        pairs = [("import", "consumed", "Contor (consum)", "Factură"),
-                 ("export", "injected", "Contor (injectat)", "Factură"),
-                 ("production", "produced", "Aplicație (contor total)", "Aplicație (suma zilelor)")]
+        groups = [("consumed", ["Contor (consum)", "Factură"]),
+                  ("injected", ["Contor (injectat)", "Factură"]),
+                  ("produced", ["Invertor (Total)", "Aplicație (contor total)", "Aplicație (suma zilelor)"])]
         for r, s in enumerate(rows):
             self.table.setItem(r, 0, text_item(f"{MONTHS_RO[s.month_no - 1]} {s.year}"))
-            for i, (kind, key, a, b) in enumerate(pairs):
+            col = 1
+            for key, labels in groups:
                 vals = s.sources.get(key, {})
-                for j, label in enumerate((a, b)):
+                for label in labels:
                     item = num_item(vals.get(label), 0)
                     if key in s.mismatches and label in vals:
                         item.setBackground(theme.qc("diff_bg"))
-                        item.setToolTip(s.mismatches[key].replace(" • ", "\n"))
+                        item.setToolTip("⚠ Diferă mai mult decât toleranța din Setări\n\n"
+                                        + describe_difference(vals) + "\n\n" + NORMAL_CAUSES)
                     elif len(vals) >= 2 and label in vals:
                         item.setForeground(theme.qc("ok_fg"))
-                        item.setToolTip("Se potrivește ✓")
-                    self.table.setItem(r, 1 + 2 * i + j, item)
+                        item.setToolTip("✓ Se potrivește (în toleranța din Setări)\n\n"
+                                        + describe_difference(vals))
+                    self.table.setItem(r, col, item)
+                    col += 1
 
     # --- citiri brute -------------------------------------------------------------
     def _show_raw(self) -> None:
@@ -414,3 +498,48 @@ class RegistersDialog(QDialog):
             reg.active = active.isChecked()
             self.repo.update_register(reg)
         self.accept()
+
+
+GUIDE_HTML = """
+<h3>Contorul RED-Nord (LUNA LUN23, import-export)</h3>
+<p>Ecranul trece singur prin valori, câte câteva secunde fiecare. Dacă vrei să treci mai repede,
+apasă scurt <b>butonul albastru</b>. Codul e sus, în stânga; cifra, mare, dedesubt.</p>
+<table cellspacing=0 cellpadding=5 border=1 style='border-collapse:collapse'>
+<tr><th>Cod</th><th>Ce e</th><th>Se notează?</th></tr>
+<tr><td><b>1.8.0</b></td><td>Total energie <b>luată din rețea</b> (consum, A+)</td><td>✅ la „Consum din rețea”</td></tr>
+<tr><td><b>2.8.0</b></td><td>Total energie <b>dată în rețea</b> (vândută, A−)</td><td>✅ la „Injectat în rețea”</td></tr>
+<tr><td>1.8.1 / 1.8.2</td><td>Consumul pe tarife (zi / noapte), dacă apar</td><td>nu e nevoie</td></tr>
+<tr><td>0.9.1</td><td>Ora din contor</td><td>nu</td></tr>
+<tr><td>0.9.2</td><td>Data din contor</td><td>nu</td></tr>
+<tr><td>F.F.0</td><td>Registrul de erori. Normal: <b>00000000</b></td><td>doar dacă e altceva — fă o poză</td></tr>
+</table>
+<p><b>Simboluri:</b> „T1/T2” = tariful activ acum; „L1 L2 L3” = cele trei faze sunt prezente
+(dacă una lipsește sau clipește, merită anunțat RED-Nord).</p>
+<p><b>Zecimale:</b> scrie cifra cu tot cu zecimale, ca pe ecran (de ex. <i>9760,718</i>) —
+aplicația acceptă virgulă sau punct.</p>
+<h3>Invertorul (Sofar)</h3>
+<p>Apasă <b>˅</b> până apare <b>„Total: … kWh”</b> (nu „Today”) și scrie cifra la „Total invertor”.</p>
+<h3>Sfaturi</h3>
+<ul>
+<li>Citește ideal <b>pe 1 ale lunii</b>, contorul și invertorul în aceeași zi — așa comparațiile ies curate.</li>
+<li>Fă și o poză ecranului: dacă ceva nu se potrivește la factură, ai dovada.</li>
+<li>Nu deschide cutia sigilată și nu rupe plomba — e interzis și periculos.</li>
+<li>Diferențe mici (1–3%) între contor, invertor și aplicație sunt normale; pentru bani contează contorul și factura.</li>
+</ul>
+"""
+
+
+class MeterGuideDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Cum citesc contorul")
+        self.resize(640, 620)
+        lay = QVBoxLayout(self)
+        from PySide6.QtWidgets import QTextBrowser
+        text = QTextBrowser()
+        text.setHtml(GUIDE_HTML)
+        lay.addWidget(text)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.button(QDialogButtonBox.Close).setText("Închide")
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
