@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QMainWindow, QMessageBox, QProgressDialog, QTabWidget)
@@ -63,6 +63,8 @@ class UpdateWorker(QObject):
             self.found.emit(updater.check_latest(self.repo_name))
         except updater.UpdateError as exc:
             self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001 — utilizatorul trebuie să vadă ceva, orice s-ar întâmpla
+            self.failed.emit(f"Eroare neașteptată: {exc}")
 
     def download(self) -> None:
         try:
@@ -70,6 +72,8 @@ class UpdateWorker(QObject):
             self.downloaded.emit(str(path))
         except updater.UpdateError as exc:
             self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"Eroare neașteptată: {exc}")
 
 
 class MainWindow(QMainWindow):
@@ -102,6 +106,7 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         self.statusBar().showMessage(f"Baza de date: {db_path()}")
         self._upd_thread: QThread | None = None
+        self._upd_silent = True
         if self.repo.get_setting("auto_update_check", "1") != "0":
             QTimer.singleShot(4000, lambda: self.check_updates(silent=True))
 
@@ -146,6 +151,9 @@ class MainWindow(QMainWindow):
             f"a contorului și a facturilor.<br><br>Date: {db_path()}"))
 
     # --- actualizări -------------------------------------------------------------
+    # ATENȚIE: semnalele din UpdateWorker se leagă doar de metode ale ferestrei, nu de
+    # lambda / funcții interne. O lambda rulează pe firul worker-ului, iar ferestrele
+    # deschise de acolo nu apar pe ecran (așa nu mergea actualizarea în 0.4.0 și 0.5.0).
     def _run_in_thread(self, worker: UpdateWorker, method) -> None:
         self._upd_thread = QThread(self)
         self._upd_worker = worker
@@ -161,22 +169,27 @@ class MainWindow(QMainWindow):
 
     def check_updates(self, silent: bool) -> None:
         if self._upd_thread is not None:
+            # verificarea de la pornire încă rulează: răspunsul ei va fi arătat
+            self._upd_silent = self._upd_silent and silent
             return
+        self._upd_silent = silent
         repo_name = self.repo.get_setting("update_repo") or updater.DEFAULT_REPO
         worker = UpdateWorker(repo_name)
-        worker.found.connect(lambda info: self._update_found(info, silent))
-        worker.failed.connect(lambda msg: self._update_failed(msg, silent))
+        worker.found.connect(self._update_found, Qt.QueuedConnection)
+        worker.failed.connect(self._update_failed, Qt.QueuedConnection)
         if not silent:
             self.statusBar().showMessage("Caut o versiune nouă…")
         self._run_in_thread(worker, worker.check)
 
-    def _update_failed(self, message: str, silent: bool) -> None:
+    def _update_failed(self, message: str) -> None:
+        silent = self._upd_silent
         self._stop_thread()
         self.statusBar().clearMessage()
         if not silent:  # la pornire nu deranjăm pe nimeni dacă nu e internet
             QMessageBox.warning(self, "Actualizări", message)
 
-    def _update_found(self, info, silent: bool) -> None:
+    def _update_found(self, info) -> None:
+        silent = self._upd_silent
         self._stop_thread()
         self.statusBar().clearMessage()
         if not updater.is_newer(info.version):
@@ -201,7 +214,7 @@ class MainWindow(QMainWindow):
         skip_btn = box.addButton("Sari peste versiunea asta", QMessageBox.DestructiveRole) if silent else None
         box.exec()
         clicked = box.clickedButton()
-        if clicked is skip_btn:
+        if skip_btn is not None and clicked is skip_btn:
             self.repo.set_setting("skip_version", info.version)
         elif clicked is update_btn:
             if updater.can_self_update() and info.asset_url:
@@ -210,30 +223,38 @@ class MainWindow(QMainWindow):
                 QDesktopServices.openUrl(QUrl(info.page_url))
 
     def _download_update(self, info) -> None:
-        dlg = QProgressDialog(f"Se descarcă versiunea {info.version}…", None, 0, 100, self)
-        dlg.setWindowTitle("Actualizare")
-        dlg.setMinimumDuration(0)
-        dlg.setAutoClose(False)
-        dlg.show()
+        self._dl_dialog = QProgressDialog(f"Se descarcă versiunea {info.version}…", None, 0, 100, self)
+        self._dl_dialog.setWindowTitle("Actualizare")
+        self._dl_dialog.setMinimumDuration(0)
+        self._dl_dialog.setAutoClose(False)
+        self._dl_dialog.setAutoReset(False)
+        self._dl_dialog.show()
         worker = UpdateWorker(self.repo.get_setting("update_repo") or updater.DEFAULT_REPO, info)
-        worker.progress.connect(lambda got, total: dlg.setValue(int(got * 100 / total) if total else 0))
-
-        def done(path: str) -> None:
-            self._stop_thread()
-            dlg.close()
-            QMessageBox.information(self, "Actualizare",
-                                    "Descărcat. Aplicația se închide, se actualizează și pornește din nou.")
-            updater.run_installer(path)
-            QApplication.instance().quit()
-
-        def failed(msg: str) -> None:
-            self._stop_thread()
-            dlg.close()
-            QMessageBox.warning(self, "Actualizare", msg)
-
-        worker.downloaded.connect(done)
-        worker.failed.connect(failed)
+        worker.progress.connect(self._download_progress, Qt.QueuedConnection)
+        worker.downloaded.connect(self._download_done, Qt.QueuedConnection)
+        worker.failed.connect(self._download_failed, Qt.QueuedConnection)
         self._run_in_thread(worker, worker.download)
+
+    def _download_progress(self, got: int, total: int) -> None:
+        self._dl_dialog.setValue(int(got * 100 / total) if total else 0)
+
+    def _download_done(self, path: str) -> None:
+        self._stop_thread()
+        self._dl_dialog.close()
+        QMessageBox.information(self, "Actualizare",
+                                "Descărcat. Aplicația se închide, se actualizează și pornește din nou.")
+        try:
+            updater.run_installer(path)
+        except OSError as exc:      # ex. blocat de Windows / antivirus
+            QMessageBox.warning(self, "Actualizare",
+                                f"Nu am putut porni installer-ul:\n{exc}\n\nÎl poți porni manual: {path}")
+            return
+        QApplication.instance().quit()
+
+    def _download_failed(self, message: str) -> None:
+        self._stop_thread()
+        self._dl_dialog.close()
+        QMessageBox.warning(self, "Actualizare", message)
 
     def set_theme(self, key: str) -> None:
         self.repo.set_setting("theme", key)
