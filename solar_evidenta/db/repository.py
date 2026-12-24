@@ -78,12 +78,19 @@ class Repository:
         ).fetchall()
         return {_d(r["day"]): (r["kwh"], r["source"]) for r in rows}
 
-    def last_production_day(self, source: str | None = None) -> date | None:
+    def first_production_day(self) -> date | None:
+        row = self.conn.execute("SELECT MIN(day) AS d FROM daily_production").fetchone()
+        return _d(row["d"]) if row and row["d"] else None
+
+    def last_production_day(self, source: str | None = None, exclude: str | None = None) -> date | None:
         sql = "SELECT MAX(day) AS d FROM daily_production"
         args: tuple = ()
         if source:
             sql += " WHERE source = ?"
             args = (source,)
+        elif exclude:
+            sql += " WHERE source <> ?"
+            args = (exclude,)
         row = self.conn.execute(sql, args).fetchone()
         return _d(row["d"]) if row and row["d"] else None
 

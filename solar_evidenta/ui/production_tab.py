@@ -158,6 +158,7 @@ class CalendarTable(QTableWidget):
 
 class ProductionTab(QWidget):
     sync_requested = Signal()
+    period_requested = Signal()
     data_changed = Signal()
 
     def __init__(self, repo, parent=None):
@@ -184,7 +185,15 @@ class ProductionTab(QWidget):
         self.sync_btn = QPushButton("⟳  Aduce din Solarman")
         self.sync_btn.setProperty("primary", True)
         self.sync_btn.clicked.connect(self.sync_requested.emit)
-        il.addWidget(self.sync_btn)
+        self.sync_btn.setToolTip("Aduce zilele noi: de la ultima zi adusă (minus 3 zile) până azi")
+        self.period_btn = QPushButton("📅  Adu o perioadă…")
+        self.period_btn.setToolTip("Alegi luna, anul sau tot istoricul; vezi ce diferă înainte de salvare")
+        self.period_btn.clicked.connect(self.period_requested.emit)
+        sync_col = QVBoxLayout()
+        sync_col.setSpacing(4)
+        sync_col.addWidget(self.sync_btn)
+        sync_col.addWidget(self.period_btn)
+        il.addLayout(sync_col)
         root.addWidget(intro)
 
         # --- navigare
@@ -402,6 +411,9 @@ class ProductionTab(QWidget):
         configured = bool(self.repo.get_setting("solarman_station_id"))
         if last_sync:
             text = f"Ultima sincronizare Solarman:<br><b>{date.fromisoformat(last_sync):%d.%m.%Y}</b>"
+            info = self.repo.get_setting("solarman_last_sync_info")
+            if info:
+                text += f"<br><span style='color:{theme.c('muted')}'>{info}</span>"
         elif configured:
             text = "Solarman configurat,<br>încă nesincronizat"
         else:

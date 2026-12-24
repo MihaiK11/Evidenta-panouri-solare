@@ -14,7 +14,7 @@ from ..config import APP_TITLE, db_path
 from ..exporters.excel_report import export_month, export_report, export_year
 from ..importers.csv_production import import_csv
 from ..importers.excel_legacy import import_workbook
-from ..integrations.solarman import SolarmanError, sync_production
+from ..integrations.solarman import SolarmanError, compare, sync_production
 from .. import updater
 from .invoices_tab import InvoicesTab
 from . import theme
@@ -24,23 +24,31 @@ from .payback_tab import PaybackTab
 from .production_tab import ProductionTab
 from .settings_dialog import SettingsDialog, make_client
 from .summary_tab import SummaryTab
+from .sync_dialogs import PeriodDialog, SyncDialog, days_text
 
 
 class SyncWorker(QObject):
     """Rulează sincronizarea Solarman pe alt fir, ca fereastra să nu înghețe."""
-    finished = Signal(int)
+    finished = Signal(object)     # SyncReport
+    progress = Signal(int, int)
     failed = Signal(str)
 
-    def __init__(self, client, station_id: int):
+    def __init__(self, client, station_id: int, period=None):
         super().__init__()
-        self.client, self.station_id = client, station_id
+        self.client, self.station_id, self.period = client, station_id, period
 
     def run(self) -> None:
         try:
             # conexiune SQLite separată: obiectele sqlite nu se pot folosi între fire
             from ..db import Repository, connect
             repo = Repository(connect(db_path()))
-            self.finished.emit(sync_production(repo, self.client, self.station_id))
+            if self.period:      # doar aduce și compară; salvarea se face după confirmare
+                start, end = self.period
+                rows = self.client.daily_production(self.station_id, start, end,
+                                                    progress=lambda a, b: self.progress.emit(a, b))
+                self.finished.emit(compare(repo, rows, start, end))
+            else:
+                self.finished.emit(sync_production(repo, self.client, self.station_id))
         except SolarmanError as exc:
             self.failed.emit(str(exc))
         except Exception as exc:  # noqa: BLE001
@@ -100,6 +108,7 @@ class MainWindow(QMainWindow):
         for tab in (self.production, self.meter, self.invoices):
             tab.data_changed.connect(self.refresh_all)
         self.production.sync_requested.connect(self.sync_solarman)
+        self.production.period_requested.connect(self.sync_period)
         self.tabs.currentChanged.connect(lambda _: self.refresh_current())
 
         self._menus()
@@ -132,7 +141,8 @@ class MainWindow(QMainWindow):
         act(f, "Ieșire", self.close, "Ctrl+Q")
 
         s = self.menuBar().addMenu("&Solarman")
-        act(s, "Sincronizează acum", self.sync_solarman, "F5")
+        act(s, "Sincronizează acum (zilele noi)", self.sync_solarman, "F5")
+        act(s, "Adu o perioadă…", self.sync_period)
         act(s, "Setări…", self.open_settings, "Ctrl+,")
 
         v = self.menuBar().addMenu("&Aspect")
@@ -275,40 +285,84 @@ class MainWindow(QMainWindow):
             self.refresh_all()
 
     def sync_solarman(self) -> None:
-        if self._thread is not None:
+        self._start_sync(None)
+
+    def sync_period(self) -> None:
+        if self._thread is not None or not self._solarman_ready():
             return
-        client = make_client(self.repo)
-        station = self.repo.get_setting("solarman_station_id")
-        if client is None or not station:
-            QMessageBox.information(self, "Solarman",
-                                    "Completează întâi contul Solarman și alege centrala (Solarman → Setări).")
-            self.open_settings()
+        dlg = PeriodDialog(self.repo.first_production_day(), self)
+        if dlg.exec():
+            self._start_sync(dlg.period())
+
+    def _solarman_ready(self) -> bool:
+        if make_client(self.repo) is not None and self.repo.get_setting("solarman_station_id"):
+            return True
+        QMessageBox.information(self, "Solarman",
+                                "Completează întâi contul Solarman și alege centrala (Solarman → Setări).")
+        self.open_settings()
+        return False
+
+    def _start_sync(self, period) -> None:
+        if self._thread is not None or not self._solarman_ready():
             return
-        self.statusBar().showMessage("Se aduc datele din Solarman…")
+        self._sync_dialog = QProgressDialog("Se aduc datele din Solarman…", None, 0, 0, self)
+        self._sync_dialog.setWindowTitle("Solarman")
+        self._sync_dialog.setMinimumDuration(400)
+        self._sync_dialog.setAutoClose(False)
+        self._sync_dialog.setAutoReset(False)
         self.production.sync_btn.setEnabled(False)
+        self.production.period_btn.setEnabled(False)
         self._thread = QThread(self)
-        self._worker = SyncWorker(client, int(station))
+        self._worker = SyncWorker(make_client(self.repo), int(self.repo.get_setting("solarman_station_id")), period)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
-        self._worker.finished.connect(self._sync_done)
-        self._worker.failed.connect(self._sync_failed)
+        self._worker.progress.connect(self._sync_progress, Qt.QueuedConnection)
+        self._worker.finished.connect(self._sync_done, Qt.QueuedConnection)
+        self._worker.failed.connect(self._sync_failed, Qt.QueuedConnection)
         self._thread.start()
+
+    def _sync_progress(self, done: int, total: int) -> None:
+        self._sync_dialog.setMaximum(total)
+        self._sync_dialog.setValue(done)
+        self._sync_dialog.setLabelText(f"Se aduc datele din Solarman… luna {done} din {total}")
 
     def _end_sync(self) -> None:
         self._thread.quit()
         self._thread.wait()
         self._thread = None
+        self._sync_dialog.close()
         self.production.sync_btn.setEnabled(True)
+        self.production.period_btn.setEnabled(True)
 
-    def _sync_done(self, count: int) -> None:
+    def _sync_done(self, report) -> None:
+        preview = self._worker.period is not None
         self._end_sync()
+        dlg = SyncDialog(report, preview, self)
+        if preview:
+            if not dlg.exec():
+                self.statusBar().showMessage("Solarman: nu s-a salvat nimic.", 8000)
+                return
+            rows = dlg.rows_to_save()
+            self.repo.upsert_production_many(rows, source="solarman", overwrite_manual=True)
+            added = len(report.of("new"))
+            replaced = len(rows) - added
+        else:
+            added, replaced = len(report.of("new")), len(report.of("dark", "changed"))
+        parts = []
+        if added:
+            parts.append(f"{days_text(added)} {'nouă' if added == 1 else 'noi'}")
+        if replaced:
+            parts.append(f"{days_text(replaced)} {'înlocuită' if replaced == 1 else 'înlocuite'}")
+        info = ", ".join(parts) or "nimic nou"
         self.repo.set_setting("solarman_last_sync", date.today().isoformat())
-        self.statusBar().showMessage(f"Solarman: {count} zile actualizate.", 8000)
+        self.repo.set_setting("solarman_last_sync_info", info)
+        self.statusBar().showMessage(f"Solarman: {info}.", 15000)
         self.refresh_all()
+        if not preview:
+            dlg.exec()
 
     def _sync_failed(self, message: str) -> None:
         self._end_sync()
-        self.statusBar().clearMessage()
         QMessageBox.warning(self, "Solarman", message)
 
     def import_excel(self) -> None:

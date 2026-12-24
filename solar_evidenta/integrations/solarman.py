@@ -13,7 +13,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import requests
@@ -92,10 +92,12 @@ class SolarmanClient:
                                capacity_kwp=s.get("installedCapacity")))
         return out
 
-    def daily_production(self, station_id: int, start: date, end: date) -> list[tuple[date, float]]:
+    def daily_production(self, station_id: int, start: date, end: date,
+                         progress=None) -> list[tuple[date, float]]:
         """Producția pe zile între start și end (inclusiv), în kWh."""
         out: list[tuple[date, float]] = []
-        for chunk_start, chunk_end in _month_chunks(start, end):
+        chunks = list(_month_chunks(start, end))
+        for i, (chunk_start, chunk_end) in enumerate(chunks, start=1):
             data = self._post("/station/v1.0/history", {
                 "stationId": station_id,
                 "timeType": 2,  # 1 = intraday, 2 = zile, 3 = luni, 4 = ani
@@ -103,6 +105,8 @@ class SolarmanClient:
                 "endTime": chunk_end.isoformat(),
             })
             out.extend(parse_daily_items(data.get("stationDataItems") or []))
+            if progress:
+                progress(i, len(chunks))
         return [(d, v) for d, v in out if start <= d <= end]
 
 
@@ -129,16 +133,68 @@ def _month_chunks(start: date, end: date):
         cur = last + timedelta(days=1)
 
 
+SAME_KWH = 0.05      # diferențe sub atât sunt rotunjiri
+
+
+@dataclass
+class DayChange:
+    day: date
+    new: float
+    old: float | None
+    old_source: str | None
+    status: str      # new | dark (era „fără lumină”) | changed | same | kept (nu se înlocuiește singură)
+
+
+@dataclass
+class SyncReport:
+    """Ce a venit din Solarman, zi de zi, față de ce era în aplicație."""
+    start: date
+    end: date
+    changes: list[DayChange] = field(default_factory=list)
+    missing: list[date] = field(default_factory=list)    # zile trecute fără date nici aici, nici acolo
+
+    def of(self, *statuses: str) -> list[DayChange]:
+        return [c for c in self.changes if c.status in statuses]
+
+
+def compare(repo, rows: list[tuple[date, float]], start: date, end: date) -> SyncReport:
+    """Compară fără să scrie nimic."""
+    existing = repo.production_between(start, end)
+    report = SyncReport(start, end)
+    for day, kwh in sorted(dict(rows).items()):
+        old, source = existing.get(day, (None, None))
+        if old is None:
+            status = "new"
+        elif abs(old - kwh) < SAME_KWH:
+            status = "same"
+        elif source == "manual" or (kwh == 0 and old > 0 and source != "solarman"):
+            status = "kept"        # scris de mână, sau Solarman zice 0 deși există o valoare
+        else:
+            status = "dark" if source == "dark" else "changed"
+        report.changes.append(DayChange(day, kwh, old, source, status))
+    got = {c.day for c in report.changes} | set(existing)
+    d = start
+    while d <= end and d < date.today():
+        if d not in got:
+            report.missing.append(d)
+        d += timedelta(days=1)
+    return report
+
+
 def sync_production(repo, client: SolarmanClient, station_id: int,
-                    since: date | None = None, until: date | None = None) -> int:
-    """Aduce producția lipsă din Solarman în baza de date. Întoarce câte zile a scris.
+                    since: date | None = None, until: date | None = None) -> SyncReport:
+    """Aduce producția lipsă din Solarman în baza de date și spune ce a făcut.
 
     Implicit reia ultimele 3 zile deja sincronizate (Solarman le mai corectează)
-    și nu suprascrie valorile corectate manual.
+    și nu suprascrie valorile corectate manual. Zilele marcate „fără lumină” nu
+    contează ca sincronizate, deci sunt cerute din nou.
     """
     until = until or date.today()
     if since is None:
-        last = repo.last_production_day(source="solarman") or repo.last_production_day()
+        last = repo.last_production_day(source="solarman") or repo.last_production_day(exclude="dark")
         since = (last - timedelta(days=3)) if last else date(until.year, 1, 1)
+        since = min(since, until)
     rows = client.daily_production(station_id, since, until)
-    return repo.upsert_production_many(rows, source="solarman")
+    report = compare(repo, rows, since, until)
+    repo.upsert_production_many([(c.day, c.new) for c in report.of("new", "dark", "changed")], source="solarman")
+    return report
