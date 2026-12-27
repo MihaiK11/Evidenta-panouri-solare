@@ -57,7 +57,8 @@ class NumField(QLineEdit):
         if value is None:
             self.clear()
         else:
-            self.setText(f"{value:g}" if abs(value) < 1e6 else f"{value:.2f}")
+            # fără „:g”: acela păstrează doar 6 cifre (24907.782 devenea 24907.8)
+            self.setText(f"{value:.5f}".rstrip("0").rstrip("."))
 
 
 class YearCombo(QComboBox):

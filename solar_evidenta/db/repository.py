@@ -137,6 +137,31 @@ class Repository:
                 (reading.register_id, reading.read_on.isoformat(), float(reading.value), reading.note),
             )
 
+    def save_reading_set(self, when: date, values: dict[int, float | None], note: str | None,
+                         old_date: date | None = None) -> None:
+        """Salvează toate cifrele citite într-o zi. old_date = ziua corectată (se poate muta pe `when`).
+        O valoare None șterge cifra respectivă doar când corectezi."""
+        new = when.isoformat()
+        with self.conn:
+            if old_date is not None:
+                old = old_date.isoformat()
+                for reg_id in values:
+                    self.conn.execute("DELETE FROM meter_readings WHERE register_id = ? AND read_on = ?",
+                                      (reg_id, old))
+                if old != new:      # cifrele ascunse din aceeași zi se mută și ele
+                    self.conn.execute("UPDATE OR IGNORE meter_readings SET read_on = ? WHERE read_on = ?",
+                                      (new, old))
+            for reg_id, value in values.items():
+                if value is not None:
+                    self.conn.execute(
+                        "INSERT INTO meter_readings (register_id, read_on, value, note) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(register_id, read_on) DO UPDATE SET value = excluded.value, "
+                        "note = excluded.note", (reg_id, new, float(value), note))
+
+    def delete_readings_on(self, day: date) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM meter_readings WHERE read_on = ?", (day.isoformat(),))
+
     def delete_reading(self, reading_id: int) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM meter_readings WHERE id = ?", (reading_id,))

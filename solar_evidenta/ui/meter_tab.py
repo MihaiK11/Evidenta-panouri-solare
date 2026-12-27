@@ -4,8 +4,8 @@ Din ele aplicația calculează cât s-a consumat / vândut / produs în fiecare 
 și le compară cu factura și cu aplicația Solarman.
 
 * sus: ce e tab-ul + când a fost ultima citire
-* mijloc: câte un card pentru fiecare cifră de citit (contor electric / aplicație)
-* jos: rezultatul pe luni, alături de factură; citirile brute sunt la „Toate citirile”
+* mijloc: câte un card pentru fiecare cifră de citit; același formular corectează o citire veche
+* jos: „Citirile introduse” (un rând pe zi; clic pe rând = corectezi) și „Comparație pe luni”
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
                                QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QSplitter, QTableWidget, QVBoxLayout, QWidget)
+                               QSplitter, QTableWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from ..config import MONTHS_RO
 from ..core.calculations import month_key, summarize_from_repo
@@ -52,11 +52,14 @@ def fmt_reading(v: float) -> str:
 
 
 class RegisterCard(QFrame):
-    """Un card pentru o cifră de citit: ultima valoare, câmpul nou, diferența."""
+    """Un card pentru o cifră de citit: citirea dinainte, câmpul, diferența."""
 
-    def __init__(self, reg, last: MeterReading | None, when_getter):
+    def __init__(self, reg, readings: list[MeterReading]):
         super().__init__()
-        self.reg, self.last, self.when_getter = reg, last, when_getter
+        self.reg, self.readings = reg, readings      # citirile acestui registru, în ordinea datei
+        self.when, self.editing = date.today(), None
+        self.last: MeterReading | None = None
+        self.next: MeterReading | None = None
         self.setObjectName("Card")
         self.setStyleSheet(f"QFrame#Card {{ border-top: 3px solid {theme.c(self._color())}; }}")
         lay = QVBoxLayout(self)
@@ -78,8 +81,7 @@ class RegisterCard(QFrame):
             hl.setWordWrap(True)
             lay.addWidget(hl)
         lay.addSpacing(4)
-        self.last_label = QLabel(f"Ultima citire: <b>{fmt_reading(last.value)}</b> pe {last.read_on:%d.%m.%Y}"
-                                 if last else "Nicio citire încă")
+        self.last_label = QLabel()
         lay.addWidget(self.last_label)
         self.field = NumField("scrie cifra de acum")
         big = QFont(self.field.font())
@@ -96,20 +98,42 @@ class RegisterCard(QFrame):
     def _color(self) -> str:
         return {"import": "consumed", "export": "injected", "production": "produced"}.get(self.reg.kind, "accent")
 
+    def set_context(self, when: date, editing: date | None) -> None:
+        """Data aleasă sus + ziua care se corectează (None = citire nouă)."""
+        self.when, self.editing = when, editing
+        others = [r for r in self.readings if r.read_on not in (when, editing)]
+        self.last = next((r for r in reversed(others) if r.read_on < when), None)
+        self.next = next((r for r in others if r.read_on > when), None)
+        label = "Citirea dinainte" if self.next or editing else "Ultima citire"
+        self.last_label.setText(f"{label}: <b>{fmt_reading(self.last.value)}</b> pe {self.last.read_on:%d.%m.%Y}"
+                                if self.last else "Nicio citire înainte")
+        self.update_diff()
+
+    def problem(self) -> str | None:
+        v = self.field.value()
+        if v is None:
+            return None
+        if self.last and v < self.last.value:
+            return f"mai mic decât citirea din {self.last.read_on:%d.%m.%Y} ({fmt_reading(self.last.value)})"
+        if self.next and v > self.next.value:
+            return f"mai mare decât citirea din {self.next.read_on:%d.%m.%Y} ({fmt_reading(self.next.value)})"
+        return None
+
     def update_diff(self) -> None:
         v = self.field.value()
-        if v is None or self.last is None:
-            self.diff.setText(" ")
-            return
-        delta = v - self.last.value
-        days = (self.when_getter() - self.last.read_on).days
-        if delta < 0:
-            self.diff.setText("⚠ Mai mic decât ultima citire — verifică cifra")
-            self.diff.setStyleSheet(f"color:{theme.c('warn_fg')}")
-        else:
+        text, color = " ", "muted"
+        problem = self.problem()
+        if v is None:
+            if self.editing and any(r.read_on == self.editing for r in self.readings) and not self.field.text().strip():
+                text, color = "Câmp golit: cifra se șterge la salvare", "warn_fg"
+        elif problem:
+            text, color = f"⚠ E {problem} — verifică", "warn_fg"
+        elif self.last:
+            delta, days = v - self.last.value, (self.when - self.last.read_on).days
             per_day = f", adică {fmt(delta / days, 1)} kWh/zi" if days > 0 else ""
-            self.diff.setText(f"= <b>+{fmt(delta, 0)} kWh</b> în {days} zile{per_day}")
-            self.diff.setStyleSheet(f"color:{theme.c('ok_fg')}")
+            text, color = f"= <b>+{fmt(delta, 0)} kWh</b> în {days} zile{per_day}", "ok_fg"
+        self.diff.setText(text)
+        self.diff.setStyleSheet(f"color:{theme.c(color)}")
 
 
 def index_at_start(readings, first: date, days: int = 3):
@@ -154,7 +178,7 @@ class MeterTab(QWidget):
         el = QVBoxLayout(entry)
         el.setContentsMargins(0, 0, 0, 0)
         bar = QHBoxLayout()
-        h = QLabel("Citire nouă")
+        h = self.title = QLabel("Citire nouă")
         hf = QFont(h.font())
         hf.setBold(True)
         hf.setPointSize(hf.pointSize() + 2)
@@ -165,7 +189,7 @@ class MeterTab(QWidget):
         self.date = QDateEdit(date_to_qdate(date.today()))
         self.date.setCalendarPopup(True)
         self.date.setDisplayFormat("dd.MM.yyyy")
-        self.date.dateChanged.connect(lambda _: [c.update_diff() for c in self.cards])
+        self.date.dateChanged.connect(self._date_changed)
         bar.addWidget(self.date)
         bar.addStretch()
         guide_btn = QPushButton("📖  Cum citesc contorul")
@@ -177,6 +201,11 @@ class MeterTab(QWidget):
         reg_btn.clicked.connect(self._edit_registers)
         bar.addWidget(reg_btn)
         el.addLayout(bar)
+        # spune clar dacă adaugi sau corectezi și confirmă salvarea
+        self.mode_label = QLabel()
+        self.mode_label.setTextFormat(Qt.RichText)
+        self.mode_label.setWordWrap(True)
+        el.addWidget(self.mode_label)
         self.cards_row = QHBoxLayout()
         self.cards_row.setSpacing(10)
         el.addLayout(self.cards_row)
@@ -184,26 +213,44 @@ class MeterTab(QWidget):
         self.note = QLineEdit()
         self.note.setPlaceholderText("Notă (opțional), de ex. „citit de mama la 9:00”")
         save_row.addWidget(self.note, 1)
-        save = QPushButton("💾  Salvează citirile")
-        save.setProperty("primary", True)
-        save.clicked.connect(self._save)
-        save_row.addWidget(save)
+        self.note.textEdited.connect(self._edited)
+        self.del_btn = QPushButton("🗑  Șterge citirea")
+        self.del_btn.clicked.connect(lambda: self._delete_day(self._editing))
+        self.cancel_btn = QPushButton("Renunță la corectare")
+        self.cancel_btn.clicked.connect(self._cancel_edit)
+        self.save_btn = QPushButton()
+        self.save_btn.setProperty("primary", True)
+        self.save_btn.clicked.connect(self._save)
+        for w in (self.del_btn, self.cancel_btn, self.save_btn):
+            save_row.addWidget(w)
         el.addLayout(save_row)
         split.addWidget(entry)
+
+        self.lower = QTabWidget()
+        # --- citirile introduse: un rând pe zi
+        entered = QWidget()
+        rl0 = QVBoxLayout(entered)
+        rl0.setContentsMargins(0, 8, 0, 0)
+        tip = QLabel("Fiecare rând e o zi în care s-a citit contorul. <b>Apasă pe un rând ca să-l corectezi</b> — "
+                     "cifrele apar sus, în formular. Sub fiecare cifră: cu cât a crescut de la citirea dinainte.")
+        tip.setObjectName("Muted")
+        tip.setWordWrap(True)
+        rl0.addWidget(tip)
+        self.days_table = QTableWidget(0, 0)
+        self.days_table.verticalHeader().hide()
+        self.days_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.days_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.days_table.setSelectionMode(QTableWidget.NoSelection)
+        self.days_table.setFocusPolicy(Qt.NoFocus)
+        self.days_table.viewport().setCursor(Qt.PointingHandCursor)
+        self.days_table.cellClicked.connect(lambda r, _c: self._edit_day(self._days[r]))
+        rl0.addWidget(self.days_table, 1)
+        self.lower.addTab(entered, "📋  Citirile introduse")
 
         # --- rezultat pe luni
         hist = QWidget()
         hl = QVBoxLayout(hist)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hbar = QHBoxLayout()
-        h2 = QLabel("Pe luni: ce arată contorul față de factură și aplicație")
-        h2.setFont(hf)
-        hbar.addWidget(h2)
-        hbar.addStretch()
-        self.raw_btn = QPushButton("Toate citirile (corectare / ștergere)…")
-        self.raw_btn.clicked.connect(self._show_raw)
-        hbar.addWidget(self.raw_btn)
-        hl.addLayout(hbar)
+        hl.setContentsMargins(0, 8, 0, 0)
         # luna în curs: ce arată citirile de până acum, înainte de factură
         self.running = QFrame()
         self.running.setObjectName("Card")
@@ -234,47 +281,238 @@ class MeterTab(QWidget):
         legend.setObjectName("Muted")
         legend.setWordWrap(True)
         hl.addWidget(legend)
-        split.addWidget(hist)
-        split.setSizes([290, 460])
+        self.lower.addTab(hist, "📊  Comparație pe luni (contor, factură, aplicație)")
+        split.addWidget(self.lower)
+        split.setSizes([310, 440])
+        split.setChildrenCollapsible(False)
         root.addWidget(split, 1)
 
-    # --- carduri -----------------------------------------------------------
-    def _build_cards(self) -> None:
+        # starea formularului
+        self._days: list[date] = []
+        self._editing: date | None = None    # ziua corectată; None = citire nouă
+        self._dirty = False                  # ceva scris și nesalvat
+        self._filling = False
+        self._saved_msg = ""
+
+    # --- formularul (carduri) ------------------------------------------------
+    def _registers_sorted(self, only_active: bool) -> list:
+        return sorted(self.repo.registers(only_active=only_active),
+                      key=lambda r: (r.kind == "production", r.sort))
+
+    def _build_cards(self, readings) -> None:
+        """Reface cardurile; ce era scris și nesalvat rămâne."""
+        texts = {c.reg.id: c.field.text() for c in self.cards} if self._dirty else None
         while self.cards_row.count():
             w = self.cards_row.takeAt(0).widget()
             if w:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
         self.cards = []
-        regs = sorted(self.repo.registers(only_active=True), key=lambda r: (r.kind == "production", r.sort))
-        for reg in regs:
-            card = RegisterCard(reg, self.repo.last_reading(reg.id),
-                                lambda: qdate_to_date(self.date.date()))
+        self._filling = True
+        for reg in self._registers_sorted(only_active=True):
+            mine = [r for r in readings if r.register_id == reg.id]
+            card = RegisterCard(reg, mine)
+            if texts is not None:
+                card.field.setText(texts.get(reg.id, ""))
+            elif self._editing:
+                card.field.setValue(next((r.value for r in mine if r.read_on == self._editing), None))
+            card.field.textChanged.connect(self._edited)
             self.cards_row.addWidget(card, 1)
             self.cards.append(card)
+        self._filling = False
+        self._update_mode()
+
+    def _when(self) -> date:
+        return qdate_to_date(self.date.date())
+
+    def _edited(self, *_args) -> None:
+        if not self._filling:
+            self._saved_msg = ""
+            self._dirty = self._editing is not None or any(c.field.text().strip() for c in self.cards)
+            self._update_mode()
+
+    def _date_changed(self, _d) -> None:
+        if self._filling:
+            return
+        self._saved_msg = ""
+        if self._editing is not None:
+            self._dirty = True
+        elif not self._dirty and self._when() in self._days:
+            self._load(self._when())        # ziua are deja citire: o deschidem
+            return
+        self._update_mode()
+
+    def _update_mode(self) -> None:
+        when, ed = self._when(), self._editing
+        for c in self.cards:
+            c.set_context(when, ed)
+        warn = theme.c("warn_fg")
+        exists = when in self._days and when != ed
+        color = theme.c("injected")
+        if ed is not None:
+            self.title.setText("Corectare")
+            text = f"✏️ &nbsp;Corectezi citirea din <b>{ed:%d.%m.%Y}</b>"
+            if when != ed:
+                text += f" → se mută pe <b>{when:%d.%m.%Y}</b>"
+            if self._dirty:
+                text += f" — <span style='color:{warn}'>modificări nesalvate</span>"
+            color = theme.c("accent")
+        else:
+            self.title.setText("Citire nouă")
+            text = (f"✓ &nbsp;<span style='color:{theme.c('ok_fg')}'>{self._saved_msg}</span>" if self._saved_msg else
+                    f"🆕 &nbsp;Adaugi o citire nouă pentru <b>{when:%d.%m.%Y}</b>. Completează doar ce ai citit.")
+        if exists and not self._saved_msg:
+            text += (f"<br><span style='color:{warn}'>⚠ Pe {when:%d.%m.%Y} există deja o citire: "
+                     "cifrele scrise aici le înlocuiesc pe cele de acolo.</span>")
+        self.mode_label.setText(text)
+        self.mode_label.setStyleSheet(f"background:{theme.c('header')}; border-left:4px solid {color}; "
+                                      "border-radius:4px; padding:7px 10px;")
+        self.save_btn.setText("💾  Salvează modificările" if ed else "💾  Salvează citirea")
+        self.del_btn.setVisible(ed is not None)
+        self.cancel_btn.setVisible(ed is not None)
+
+    def _discard_ok(self) -> bool:
+        return not self._dirty or confirm(self, "Modificări nesalvate",
+                                          "Ai cifre scrise și nesalvate. Renunți la ele?")
+
+    def _set_date(self, d: date) -> None:
+        self._filling = True
+        self.date.setDate(date_to_qdate(d))
+        self._filling = False
+
+    def _load(self, day: date | None) -> None:
+        """Pune în formular citirea dintr-o zi (None = formular gol, pentru azi)."""
+        self._editing, self._dirty = day, False
+        readings = self.repo.readings()
+        self._set_date(day or date.today())
+        self.note.setText(next((r.note for r in readings if r.read_on == day and r.note), "") if day else "")
+        self._build_cards(readings)
+        self._fill_days(readings)
+
+    def _edit_day(self, day: date) -> None:
+        if day == self._editing or not self._discard_ok():
+            return
+        self._saved_msg = ""
+        self._load(day)
+        if self.cards:
+            self.cards[0].field.setFocus()
+            self.cards[0].field.selectAll()
+
+    def _cancel_edit(self) -> None:
+        if self._discard_ok():
+            self._load(None)
 
     def _save(self) -> None:
-        when = qdate_to_date(self.date.date())
-        to_save = [(c.reg, c.field.value()) for c in self.cards if c.field.value() is not None]
-        if not to_save:
-            QMessageBox.information(self, "Contor", "Scrie cel puțin o cifră într-unul din carduri.")
+        when, ed = self._when(), self._editing
+        bad = [c.reg.name for c in self.cards if c.field.text().strip() and c.field.value() is None]
+        if bad:
+            QMessageBox.warning(self, "Contor", "Nu e un număr la: " + ", ".join(bad))
             return
-        for reg, value in to_save:
-            last = self.repo.last_reading(reg.id)
-            if last and last.read_on < when and value < last.value:
-                if not confirm(self, "Verifică cifra",
-                               f"„{reg.name}”: {value:g} e mai mic decât citirea din "
-                               f"{last.read_on:%d.%m.%Y} ({last.value:g}). Salvez totuși?"):
-                    return
-        for reg, value in to_save:
-            self.repo.save_reading(MeterReading(reg.id, when, value, self.note.text().strip() or None))
-        self.note.clear()
-        self.refresh()
+        values = {c.reg.id: c.field.value() for c in self.cards}
+        if all(v is None for v in values.values()):
+            QMessageBox.information(self, "Contor", "Scrie cel puțin o cifră într-unul din carduri."
+                                    + (" Ca să ștergi citirea, apasă „Șterge citirea”." if ed else ""))
+            return
+        asks = [f"„{c.reg.name}” e {c.problem()}." for c in self.cards if c.problem()]
+        if when in self._days and when != ed:
+            asks.append(f"Pe {when:%d.%m.%Y} există deja o citire; cifrele scrise acum le înlocuiesc pe cele de acolo.")
+        if when > date.today():
+            asks.append(f"Data {when:%d.%m.%Y} e în viitor.")
+        if asks and not confirm(self, "Verifică", "\n\n".join(asks) + "\n\nSalvez totuși?"):
+            return
+        self.repo.save_reading_set(when, values, self.note.text().strip() or None, old_date=ed)
+        self._saved_msg = f"Am salvat citirea din <b>{when:%d.%m.%Y}</b>. O vezi jos, în listă."
+        self._load(None)
+        self.lower.setCurrentIndex(0)
         self.data_changed.emit()
+
+    def _delete_day(self, day: date | None) -> None:
+        if day is None:
+            return
+        n = sum(r.read_on == day for r in self.repo.readings())
+        what = "cifra citită" if n == 1 else f"toate cele {n} cifre citite"
+        if not confirm(self, "Șterge citirea", f"Ștergi {what} pe {day:%d.%m.%Y}?"):
+            return
+        self.repo.delete_readings_on(day)
+        self._saved_msg = f"Am șters citirea din <b>{day:%d.%m.%Y}</b>."
+        self._load(None)
+        self.data_changed.emit()
+
+    def _fill_days(self, readings) -> None:
+        """Lista citirilor: un rând pe zi, câte o coloană pentru fiecare cifră."""
+        used = {r.register_id for r in readings}
+        regs = [r for r in self._registers_sorted(only_active=False) if r.active or r.id in used]
+        by_day: dict[date, dict[int, MeterReading]] = {}
+        prev: dict[int, MeterReading] = {}
+        before: dict[tuple, MeterReading] = {}
+        for r in readings:
+            by_day.setdefault(r.read_on, {})[r.register_id] = r
+            if r.register_id in prev:
+                before[(r.read_on, r.register_id)] = prev[r.register_id]
+            prev[r.register_id] = r
+        self._days = sorted(by_day, reverse=True)
+        t = self.days_table
+        t.setColumnCount(len(regs) + 3)
+        t.setHorizontalHeaderLabels(["Data"] + [f"{ICONS.get(r.kind, '•')} {r.name.replace(' (', chr(10) + '(', 1)}"
+                                                for r in regs] + ["Notă", ""])
+        head = t.horizontalHeader()
+        head.setSectionResizeMode(QHeaderView.Stretch)
+        head.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        head.setSectionResizeMode(len(regs) + 2, QHeaderView.ResizeToContents)
+        t.setRowCount(len(self._days))
+        bold = QFont(t.font())
+        bold.setBold(True)
+        for i, day in enumerate(self._days):
+            cells = by_day[day]
+            current = day == self._editing
+            d = text_item(f"{'✏️ ' if current else ''}{day:%d.%m.%Y}")
+            d.setFont(bold)
+            items = [d]
+            for reg in regs:
+                r = cells.get(reg.id)
+                old = before.get((day, reg.id))
+                item = text_item("—" if r is None else fmt_reading(r.value))
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if r is None:
+                    item.setForeground(theme.qc("muted"))
+                elif old:
+                    delta = r.value - old.value
+                    item.setText(f"{fmt_reading(r.value)}\n{'+' if delta >= 0 else '−'}{fmt(abs(delta), 0)} kWh")
+                    item.setToolTip(f"Față de {old.read_on:%d.%m.%Y}: {fmt_reading(old.value)}")
+                    if delta < 0:
+                        item.setBackground(theme.qc("warn_bg"))
+                        item.setForeground(theme.qc("warn_fg"))
+                        item.setToolTip(f"⚠ Mai mic decât citirea din {old.read_on:%d.%m.%Y} "
+                                        f"({fmt_reading(old.value)}). Una dintre cifre e greșită.")
+                items.append(item)
+            note = text_item(" / ".join(dict.fromkeys(r.note for r in cells.values() if r.note)))
+            note.setToolTip(note.text())
+            items.append(note)
+            for c, item in enumerate(items):
+                if current:
+                    item.setBackground(theme.qc("selected_row"))
+                t.setItem(i, c, item)
+            box = QWidget()
+            bl = QHBoxLayout(box)
+            bl.setContentsMargins(6, 2, 6, 2)
+            fix = QPushButton("✏️ Corectează")
+            fix.clicked.connect(lambda _=False, x=day: self._edit_day(x))
+            rm = QPushButton("🗑")
+            rm.setToolTip("Șterge citirea din ziua asta")
+            rm.clicked.connect(lambda _=False, x=day: self._delete_day(x))
+            bl.addWidget(fix)
+            bl.addWidget(rm)
+            t.setCellWidget(i, len(regs) + 2, box)
+            t.setRowHeight(i, 46)
 
     # --- stare + tabel pe luni ---------------------------------------------
     def refresh(self) -> None:
-        self._build_cards()
         readings = self.repo.readings()
+        if self._editing and not any(r.read_on == self._editing for r in readings):
+            self._editing, self._dirty = None, False     # a fost ștearsă din altă parte
+        self._fill_days(readings)
+        self._build_cards(readings)
         if readings:
             last = max(r.read_on for r in readings)
             days = (date.today() - last).days
@@ -389,72 +627,10 @@ class MeterTab(QWidget):
                     self.table.setItem(r, col, item)
                     col += 1
 
-    # --- citiri brute -------------------------------------------------------------
-    def _show_raw(self) -> None:
-        RawReadingsDialog(self.repo, self).exec()
-        self.refresh()
-        self.data_changed.emit()
-
     def _edit_registers(self) -> None:
         if RegistersDialog(self.repo, self).exec():
             self.refresh()
             self.data_changed.emit()
-
-
-class RawReadingsDialog(QDialog):
-    """Toate citirile, cele mai noi sus; se pot șterge."""
-
-    def __init__(self, repo, parent=None):
-        super().__init__(parent)
-        self.repo = repo
-        self.setWindowTitle("Toate citirile")
-        self.resize(720, 520)
-        lay = QVBoxLayout(self)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Data", "Ce s-a citit", "Cifra", "Față de citirea anterioară", "Notă"])
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        lay.addWidget(self.table)
-        row = QHBoxLayout()
-        row.addStretch()
-        delete = QPushButton("Șterge citirea selectată")
-        delete.clicked.connect(self._delete)
-        close = QPushButton("Închide")
-        close.clicked.connect(self.accept)
-        row.addWidget(delete)
-        row.addWidget(close)
-        lay.addLayout(row)
-        self._fill()
-
-    def _fill(self) -> None:
-        regs = {r.id: r for r in self.repo.registers()}
-        prev: dict[int, MeterReading] = {}
-        rows = []
-        for r in self.repo.readings():
-            p = prev.get(r.register_id)
-            rows.append((r, r.value - p.value if p else None))
-            prev[r.register_id] = r
-        rows.reverse()
-        self.table.setRowCount(len(rows))
-        for i, (r, delta) in enumerate(rows):
-            d = text_item(f"{r.read_on:%d.%m.%Y}")
-            d.setData(Qt.UserRole, r.id)
-            self.table.setItem(i, 0, d)
-            self.table.setItem(i, 1, text_item(regs[r.register_id].name if r.register_id in regs else "?"))
-            self.table.setItem(i, 2, num_item(r.value, 0))
-            self.table.setItem(i, 3, num_item(delta, 0))
-            self.table.setItem(i, 4, text_item(r.note or ""))
-
-    def _delete(self) -> None:
-        row = self.table.currentRow()
-        if row < 0:
-            return
-        if confirm(self, "Șterge", "Ștergi citirea selectată?"):
-            self.repo.delete_reading(self.table.item(row, 0).data(Qt.UserRole))
-            self._fill()
 
 
 class RegistersDialog(QDialog):
