@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from ..models import Invoice, MeterReading, MeterRegister
+from .format import fmt
 
 
 @dataclass
@@ -201,8 +202,8 @@ def describe_difference(values: dict[str, float]) -> str:
     lo, hi = min(values.values()), max(values.values())
     diff = hi - lo
     pct = diff / hi * 100 if hi else 0.0
-    lines = [f"{k}: {v:,.1f} kWh".replace(",", " ") for k, v in values.items()]
-    lines.append(f"Diferență: {diff:,.1f} kWh ({pct:.1f}%)".replace(",", " "))
+    lines = [f"{k}: {fmt(v, 1)} kWh" for k, v in values.items()]
+    lines.append(f"Diferență: {fmt(diff, 1)} kWh ({fmt(pct, 1)}%)")
     return "\n".join(lines)
 
 

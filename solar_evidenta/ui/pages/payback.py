@@ -1,4 +1,4 @@
-"""Tab „Amortizare”: în cât timp se acoperă banii dați pe panouri.
+"""Pagina „Amortizare”: în cât timp se acoperă banii dați pe panouri.
 
 * sus: suma investită, subvenția (dacă a fost) și luna în care au pornit panourile
 * carduri: cât s-a recuperat, cât mai rămâne, ritmul pe lună, când se acoperă
@@ -12,15 +12,15 @@ from datetime import date
 from PySide6.QtCharts import QChart, QChartView, QDateTimeAxis, QLineSeries, QValueAxis
 from PySide6.QtCore import QDateTime, QMargins, Qt, Signal
 from PySide6.QtGui import QPainter, QPen
-from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-                               QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar,
+                               QPushButton, QSplitter, QVBoxLayout, QWidget)
 
-from ..config import MONTHS_RO
-from ..core.calculations import summarize_from_repo
-from ..core.payback import add_months, payback
-from . import theme
-from .common import MonthPicker, NumField, fmt
-from .summary_tab import Card
+from ...config import MONTHS_RO
+from ...core.calculations import summarize_from_repo
+from ...core.format import fmt
+from ...core.payback import add_months, payback
+from .. import theme
+from ..widgets import Card, MonthPicker, NumField, PageHeader, scrollable
 
 
 def month_text(month: str | None) -> str:
@@ -46,28 +46,17 @@ class PaybackTab(QWidget):
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
+        root.addWidget(PageHeader("Amortizare", "În cât timp se întorc banii dați pe panouri"))
+
         # --- datele investiției
         box = QFrame()
         box.setObjectName("Card")
         bl = QGridLayout(box)
         bl.setContentsMargins(16, 12, 16, 12)
         bl.setHorizontalSpacing(12)
-        intro = QLabel("<b>Ce e aici:</b> în cât timp se întorc banii dați pe panouri. Scrie cât a costat "
-                       "instalația și din ce lună funcționează — restul se calculează din facturi și producție.")
-        intro.setWordWrap(True)
-        bl.addWidget(intro, 0, 0, 1, 7)
         self.amount = NumField("ex. 120000")
         self.subsidy = NumField("0 dacă n-a fost")
         self.start = MonthPicker()
-        save = QPushButton("💾  Salvează")
-        save.setProperty("primary", True)
-        save.clicked.connect(self._save)
-        for c, (label, w) in enumerate([("Cât a costat instalația (lei):", self.amount),
-                                        ("Subvenție / bani primiți înapoi (lei):", self.subsidy),
-                                        ("Panourile merg din:", self.start)]):
-            bl.addWidget(QLabel(label), 1, c * 2)
-            bl.addWidget(w, 1, c * 2 + 1)
-        bl.addWidget(save, 1, 6)
         self.mode = QComboBox()
         self.mode.addItem("Venit + economisit  (cât aduc panourile)", "benefit")
         self.mode.addItem("Venit − cheltuit  (doar banii reali)", "cash")
@@ -75,9 +64,18 @@ class PaybackTab(QWidget):
         self.mode_hint = QLabel()
         self.mode_hint.setObjectName("Muted")
         self.mode_hint.setWordWrap(True)
-        bl.addWidget(QLabel("Cum socotim:"), 2, 0)
-        bl.addWidget(self.mode, 2, 1)
-        bl.addWidget(self.mode_hint, 2, 2, 1, 5)
+        save = QPushButton("Salvează")
+        save.setProperty("primary", True)
+        save.clicked.connect(self._save)
+        for r, c, label, w in [(0, 0, "Cât a costat instalația (lei):", self.amount),
+                               (0, 2, "Subvenție / bani înapoi (lei):", self.subsidy),
+                               (1, 0, "Panourile merg din:", self.start), (1, 2, "Cum socotim:", self.mode)]:
+            bl.addWidget(QLabel(label), r, c)
+            bl.addWidget(w, r, c + 1)
+        bl.addWidget(save, 0, 4)
+        bl.addWidget(self.mode_hint, 2, 0, 1, 5)
+        bl.setColumnStretch(1, 1)
+        bl.setColumnStretch(3, 1)
         root.addWidget(box)
 
         # --- carduri
@@ -104,7 +102,7 @@ class PaybackTab(QWidget):
         self.chart.legend().setAlignment(Qt.AlignBottom)
         view = QChartView(self.chart)
         view.setRenderHint(QPainter.Antialiasing)
-        view.setMinimumHeight(260)
+        view.setMinimumHeight(180)
         view.setStyleSheet("background: transparent")
         split.addWidget(view)
         side = QFrame()
@@ -117,7 +115,7 @@ class PaybackTab(QWidget):
         self.details.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         sl.addWidget(self.details)
         sl.addStretch()
-        split.addWidget(side)
+        split.addWidget(scrollable(side))
         split.setSizes([760, 420])
         root.addWidget(split, 1)
 
@@ -191,7 +189,7 @@ class PaybackTab(QWidget):
         self.c_rate.set(f"{fmt(p.avg_month, 0)} lei" if p.avg_month is not None else "—",
                         f"media ultimelor {p.avg_basis} luni" if p.avg_basis else "")
         self.progress.setValue(int(p.percent * 10))
-        self.progress.setFormat(f"Recuperat {p.percent:.1f}%")
+        self.progress.setFormat(f"Recuperat {fmt(p.percent, 1)}%")
         self._chart(p, invested)
         self._details(p, start, mode)
 
@@ -217,6 +215,14 @@ class PaybackTab(QWidget):
                    "+ <b>bani economisiți</b> (energia folosită direct de casă, pe care altfel ați fi "
                    "cumpărat-o).<br>Plata pe curentul luat din rețea <b>nu se scade</b>: ați fi plătit-o și "
                    "fără panouri (chiar mai mult).")
+        prudent = ""
+        if p.remaining > 0:
+            when = (f"abia prin <b>{month_text(p.prudent_month)}</b> (cam {duration_text(p.prudent_months)})"
+                    if p.prudent_month else "<b>nu s-ar mai acoperi</b> în ritmul ăsta")
+            prudent = (f"<p><b>Dacă prețul la vânzare scade</b><br>Din 25 decembrie 2026 legea 251/2026 leagă prețul "
+                       "energiei vândute de bursa din România. Pentru contractele vechi formula de acum rămâne o "
+                       f"vreme. Dacă s-ar primi cam jumătate (53%), investiția s-ar acoperi {when}.</p>".replace(
+                           "s-ar acoperi <b>nu s-ar mai acoperi</b>", "<b>nu s-ar mai acoperi</b>"))
         self.details.setText(
             f"<b>{title}</b>"
             f"<table cellspacing=2 style='margin-top:4px'>{years}</table>"
@@ -224,7 +230,8 @@ class PaybackTab(QWidget):
             f"<p><b>Cum se calculează</b><br>"
             f"{how}</p>"
             f"<p><b>Estimarea</b> folosește media ultimelor {p.avg_basis} luni cu date — un an întreg prinde "
-            f"și vara, și iarna. Dacă prețurile se schimbă, se schimbă și estimarea.</p>"
+            f"și vara, și iarna — și ține cont că panourile pierd cam 0,5% pe an.</p>"
+            f"{prudent}"
             f"<p style='color:{muted}'>Socotit din {month_text(start)} până în {month_text(p.last_month)} "
             f"({p.months_with_data} luni cu date).</p>")
         self.details.setMinimumHeight(self.details.heightForWidth(max(self.details.width(), 380)) + 8)
@@ -251,7 +258,8 @@ class PaybackTab(QWidget):
             proj.setName("Estimare")
             last_v = p.cumulative[-1][1]
             proj.append(ms(end), last_v)
-            proj.append(ms(p.payback_month), last_v + p.avg_month * p.months_left)
+            for m, v in p.projection:
+                proj.append(ms(m), v)
             pen = QPen(theme.qc("injected"), 2, Qt.DashLine)
             proj.setPen(pen)
             series.append(proj)
@@ -271,6 +279,7 @@ class PaybackTab(QWidget):
         ay.setRange(min(0, min(v for _m, v in p.cumulative)), top)
         ay.setLabelFormat("%.0f")
         ay.setTickCount(6)
+        ay.applyNiceNumbers()
         self.chart.addAxis(ax, Qt.AlignBottom)
         self.chart.addAxis(ay, Qt.AlignLeft)
         for s in series:

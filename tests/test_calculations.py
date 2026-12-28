@@ -133,3 +133,43 @@ def test_inverter_register_is_created_by_migration(tmp_path):
     repo = Repository(connect(tmp_path / "t.db"))
     reg = repo.register_by_code("inverter")
     assert reg is not None and reg.kind == "production"
+
+
+def _sold(month, kwh, price=2.0):
+    return Invoice(month, 0, 10, buy_price=price, injected_kwh=kwh, sell_price=1)
+
+
+def test_negative_self_consumption_moves_to_the_neighbour_month():
+    prod = {**_production(2024, 6, 30, 50), **_production(2024, 7, 31, 50)}        # 1500 și 1550
+    jun, jul = summarize(["2024-06", "2024-07"], prod, [], [], [_sold("2024-06", 1200), _sold("2024-07", 1650)],
+                         today=date(2024, 8, 5))
+    assert (jun.self_consumed_kwh, jul.self_consumed_kwh) == (200, 0)              # total 200, ca înainte
+    assert jun.self_consumed_value_lei == 400 and jul.self_consumed_value_lei == 0
+    assert jul.gain_lei == pytest.approx(jul.cash_net_lei) and jun.gain_lei == pytest.approx(jun.cash_net_lei + 400)
+    assert "iunie 2024" in jul.self_note and "iulie 2024" in jun.self_note
+    assert not any("vândut" in c for c in jul.checks)
+
+
+def test_missing_production_days_means_unknown_not_negative():
+    may, jun = summarize(["2024-05", "2024-06"], {**_production(2024, 5, 25, 50), **_production(2024, 6, 30, 50)},
+                         [], [], [_sold("2024-05", 1700), _sold("2024-06", 1200)], today=date(2024, 8, 5))
+    assert may.self_consumed_kwh is None and may.self_consumed_value_lei is None
+    assert jun.self_consumed_kwh == 300 and any("Nu se știe" in c for c in may.checks)
+
+
+def test_much_more_sold_than_produced_is_still_reported():
+    [s] = summarize(["2024-07"], _production(2024, 7, 31, 10), [], [], [_sold("2024-07", 900)], today=date(2024, 8, 5))
+    assert s.self_consumed_kwh == 0 and any("verifică kWh vânduți" in c for c in s.checks)
+
+
+def test_self_consumption_uses_the_meter_when_read_at_month_edges():
+    prod, inv = _production(2027, 1, 31, 10), _sold("2027-01", 102)
+    edges = [MeterReading(2, date(2027, 1, 1), 25000), MeterReading(2, date(2027, 2, 1), 25250)]
+    [s] = summarize(["2027-01"], prod, REGS, edges, [inv], today=date(2027, 2, 5))
+    assert s.exported_kwh == 250 and s.self_consumed_kwh == 60           # nu 310 − 102
+    assert s.injected_kwh == 102                                         # banii rămân după act
+    far = [MeterReading(2, date(2026, 12, 23), 24900), edges[1]]          # 40 de zile
+    [s] = summarize(["2027-01"], prod, REGS, far, [inv], today=date(2027, 2, 5))
+    assert s.exported_kwh == pytest.approx(350 * 31 / 40) and s.meter_estimated     # împărțit pe zile
+    [s] = summarize(["2027-01"], prod, REGS, edges[1:], [inv], today=date(2027, 2, 5))
+    assert s.exported_kwh == 102 and s.exported_source == "factură"

@@ -27,7 +27,7 @@ def test_dialog_lists_and_threshold_is_saved():
 
     from solar_evidenta.db.database import connect
     from solar_evidenta.db.repository import Repository
-    from solar_evidenta.ui.dark_dialog import DarkDaysDialog
+    from solar_evidenta.ui.dialogs.dark_days import DarkDaysDialog
     app = QApplication.instance() or QApplication([])
     repo = Repository(connect(":memory:"))
     for d, (v, src) in {date(2025, 1, i): (float(i), "solarman") for i in range(1, 6)}.items():

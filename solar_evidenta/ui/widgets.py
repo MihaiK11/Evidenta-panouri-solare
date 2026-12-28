@@ -6,16 +6,12 @@ import re
 from datetime import date
 
 from PySide6.QtCore import QDate, Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLineEdit, QMessageBox,
-                               QTableWidgetItem, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea,
+                               QSizePolicy, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..config import MONTHS_RO
-
-
-def fmt(value: float | None, decimals: int = 2) -> str:
-    if value is None:
-        return "—"
-    return f"{value:,.{decimals}f}".replace(",", " ")
+from ..core.format import fmt, fmt_exact, NBSP
+from . import theme
 
 
 def parse_num(text: str) -> float | None:
@@ -74,8 +70,7 @@ class NumField(QLineEdit):
         if value is None:
             self.clear()
         else:
-            # fără „:g”: acela păstrează doar 6 cifre (24907.782 devenea 24907.8)
-            self.setText(f"{value:.5f}".rstrip("0").rstrip("."))
+            self.setText(fmt_exact(value).replace(NBSP, "").replace("−", "-"))      # toate zecimalele, cu virgulă
 
 
 class _NoWheelCombo(QComboBox):
@@ -89,8 +84,9 @@ class YearCombo(_NoWheelCombo):
     """Anii cu date + anul curent + următorul. Cu editable=True se poate și scrie orice an."""
     year_changed = Signal(int)
 
-    def __init__(self, parent=None, editable: bool = False):
+    def __init__(self, parent=None, editable: bool = False, all_label: str | None = None):
         super().__init__(parent)
+        self.all_label = all_label          # dacă e dat, prima opțiune = toți anii, iar year() întoarce 0
         self.setMinimumWidth(90)
         if editable:
             self.setEditable(True)
@@ -104,9 +100,11 @@ class YearCombo(_NoWheelCombo):
 
     def set_years(self, years: list[int]) -> None:
         current = self.year() if self.count() else date.today().year
-        all_years = sorted(set(years) | {date.today().year, date.today().year + 1, current})
+        all_years = sorted(y for y in set(years) | {date.today().year, date.today().year + 1, current} if y)
         self.blockSignals(True)
         self.clear()
+        if self.all_label:
+            self.addItem(self.all_label, 0)
         for y in reversed(all_years):
             self.addItem(str(y), y)
         self.setCurrentIndex(self.findData(current))
@@ -179,3 +177,71 @@ def text_item(text: str, editable: bool = False) -> QTableWidgetItem:
 
 def confirm(parent, title: str, text: str) -> bool:
     return QMessageBox.question(parent, title, text) == QMessageBox.Yes
+
+
+class Card(QFrame):
+    def __init__(self, title: str, color_key: str | None = None):
+        super().__init__()
+        self.setObjectName("Card")
+        self.color_key = color_key
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(2)
+        self.title = QLabel(title)
+        self.title.setObjectName("CardTitle")
+        self.value = QLabel("—")
+        self.value.setObjectName("CardValue")
+        self.sub = QLabel("")
+        self.sub.setObjectName("CardSub")
+        lay.addWidget(self.title)
+        lay.addWidget(self.value)
+        lay.addWidget(self.sub)
+
+    def set(self, value: str, sub: str = "", sub_color: str | None = None) -> None:
+        self.value.setText(value)
+        self.sub.setText(sub)
+        self.sub.setStyleSheet(f"color:{theme.c(sub_color)}" if sub_color else "")
+        if self.color_key:
+            self.setStyleSheet(f"QFrame#Card {{ border-left: 4px solid {theme.c(self.color_key)}; }}")
+
+
+class PageHeader(QWidget):
+    """Antetul fiecărei pagini: titlu, o propoziție despre ce faci aici și butoanele principale."""
+
+    def __init__(self, title: str, subtitle: str):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        name = QLabel(title)
+        name.setObjectName("PageTitle")
+        sub = QLabel(subtitle)
+        sub.setObjectName("Muted")
+        sub.setWordWrap(True)
+        sub.setContentsMargins(4, 5, 0, 0)
+        lay.addWidget(name)
+        lay.addWidget(sub, 1)
+        self.actions = QHBoxLayout()
+        self.actions.setSpacing(8)
+        lay.addLayout(self.actions)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+
+
+def set_banner(label: QLabel, text: str, color_key: str) -> None:
+    """Banda colorată care spune în ce stare e formularul."""
+    label.setText(text)
+    label.setStyleSheet(f"background:{theme.c('header')}; border-left:4px solid {theme.c(color_key)}; "
+                        "border-radius:4px; padding:7px 10px;")
+
+
+def scrollable(widget: QWidget) -> QScrollArea:
+    """Pe ecrane mici partea asta se derulează, în loc să forțeze fereastra mai mare decât ecranul."""
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    area.setWidget(widget)
+    area.viewport().setAutoFillBackground(False)
+    widget.setAutoFillBackground(False)
+    area.setMinimumWidth(min(widget.minimumSizeHint().width() + 14, 460))      # să nu iasă tăiat pe lățime
+    return area

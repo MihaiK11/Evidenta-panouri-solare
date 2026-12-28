@@ -51,7 +51,7 @@ def test_replace_all_can_be_switched_off():
     pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
     from PySide6.QtWidgets import QApplication
 
-    from solar_evidenta.ui.sync_dialogs import PeriodDialog, SyncDialog
+    from solar_evidenta.ui.dialogs.solarman import PeriodDialog, SyncDialog
     app = QApplication.instance() or QApplication([])
     repo = _repo()
     d = [date(2026, 5, i) for i in range(1, 5)]

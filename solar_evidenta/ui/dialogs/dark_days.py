@@ -7,11 +7,12 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton,
                                QTableWidget, QVBoxLayout)
 
-from ..config import MONTHS_RO
-from ..core.darkdays import DEFAULT_THRESHOLD, dark_days
-from . import theme
-from .common import NumField, fmt, num_item, text_item
-from .sync_dialogs import SOURCE_TEXT, WEEKDAYS, days_text
+from ...config import MONTHS_RO
+from ...core.darkdays import dark_days, DEFAULT_THRESHOLD
+from ...core.format import days_text, fmt, WEEKDAYS
+from .. import theme
+from ..widgets import num_item, NumField, text_item
+from .solarman import SOURCE_TEXT
 
 KIND_TEXT = {"zero": "🌙 fără lumină", "low": "🌙 foarte puțină lumină", "missing": "lipsesc datele"}
 

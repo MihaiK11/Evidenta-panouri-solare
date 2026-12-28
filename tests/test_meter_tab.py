@@ -11,8 +11,8 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from solar_evidenta.db.database import connect  # noqa: E402
 from solar_evidenta.db.repository import Repository  # noqa: E402
 from solar_evidenta.models import MeterReading  # noqa: E402
-from solar_evidenta.ui import meter_tab  # noqa: E402
-from solar_evidenta.ui.common import NumField  # noqa: E402
+from solar_evidenta.ui.pages import meter as meter_tab  # noqa: E402
+from solar_evidenta.ui.widgets import NumField  # noqa: E402
 
 D1, D2, D3 = date(2026, 11, 1), date(2026, 12, 1), date(2026, 12, 23)
 

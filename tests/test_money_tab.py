@@ -31,7 +31,7 @@ def tab():
 
     from solar_evidenta.db.database import connect
     from solar_evidenta.db.repository import Repository
-    from solar_evidenta.ui.money_tab import MoneyTab
+    from solar_evidenta.ui.pages.money import MoneyTab
     QApplication.instance() or QApplication([])
     repo = Repository(connect(":memory:"))
     for i, month in enumerate(["2024-11", "2024-12", "2025-01", "2025-02"]):
@@ -49,20 +49,20 @@ def _table(t):
 
 def test_all_period_custom_period_and_single_measure(tab):
     tab.preset.setCurrentIndex(tab.preset.findData("all"))
-    assert len(tab.rows) == 4 and tab.cards["cost"].value.text() == "1 200.00 lei"
-    assert tab.cards["cash"].value.text() == "−400.00 lei"
+    assert len(tab.rows) == 4 and tab.cards["cost"].value.text() == "1\u00a0200,00 lei"
+    assert tab.cards["cash"].value.text() == "−400,00 lei"
     tab.start.setValue("2024-12")
     tab.end.setValue("2025-01")
     assert tab.preset.currentData() == "custom" and [s.month for s in tab.rows] == ["2024-12", "2025-01"]
     tab._pick("cash")
-    assert _table(tab)[-2:] == [["Ianuarie 2025", "200.00", "300.00", "-100.00", "-200.00"],
-                                ["Total", "400.00", "600.00", "-200.00", "-200.00"]]
+    assert _table(tab)[-2:] == [["Ianuarie 2025", "200,00", "300,00", "−100,00", "−200,00"],
+                                ["Total", "400,00", "600,00", "−200,00", "−200,00"]]
     tab.refresh()                                   # schimbarea tab-ului păstrează alegerea
     assert tab.start.value() == "2024-12" and tab.shown == "cash" and len(tab.rows) == 2
     tab.by.setCurrentIndex(2)
     tab._pick("cost")
-    assert _table(tab) == [["2024", "100", "3.00", "300.00", "300.00"], ["2025", "100", "3.00", "300.00", "600.00"],
-                           ["Total", "200", "3.00", "600.00", "600.00"]]
+    assert _table(tab) == [["2024", "100", "3,00", "300,00", "300,00"], ["2025", "100", "3,00", "300,00", "600,00"],
+                           ["Total", "200", "3,00", "600,00", "600,00"]]
     tab._pick("cost")
     assert tab.shown == "all"
 

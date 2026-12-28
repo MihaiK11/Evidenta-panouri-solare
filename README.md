@@ -6,7 +6,7 @@ Aplicație Windows care ține evidența panourilor solare de acasă, în locul t
 - **Contorul**: citirile se introduc rapid, cu diferența față de ultima citire afișată pe loc.
 - **Factura** de la furnizor (FEE-Nord): indexuri, preț, kWh și lei primiți pentru injectare, compensații.
 - **Verificarea**: compară factura cu contorul și cu aplicația și arată ce nu se potrivește.
-- **Sumarul**: anual și pe luni (produs, consumat, injectat, economie, sold), plus un grafic.
+- **Sumarul**: pe an, trimestru sau lună (butoane), după act și după contor, cu grafice și explicații.
 - **Exportul în Excel**, pentru cine vrea tabelul în continuare.
 
 Datele stau local, într-un fișier SQLite (`%APPDATA%\SolarEvidenta\date.db`). Nimic nu pleacă de pe calculator, cu excepția cererilor către Solarman.
@@ -20,12 +20,13 @@ Datele stau local, într-un fișier SQLite (`%APPDATA%\SolarEvidenta\date.db`). 
 3. La prima pornire:
    - **Fișier → Importă Excel-ul vechi…**: aduce producția zilnică, facturile și soldul din tabelul existent.
    - **Solarman → Setări…**: completează contul Solarman (vezi mai jos) și apasă „Încarcă centralele”.
-   - **F5** (sau butonul din tab-ul Producție) aduce producția nouă.
+   - **F5** (sau butonul din pagina Producție) aduce producția nouă.
 
-### Lunar, cu factura în mână
-1. Tab-ul **Contor**: scrie indexurile citite, apoi apasă **Salvează**.
-2. Tab-ul **Facturi**: apasă **＋ Factură nouă**. Indexul de început și prețurile se completează singure din luna anterioară. Scrie indexul de sfârșit, kWh injectați și suma.
-3. Caseta **Calculat și verificat** arată imediat dacă ceva nu se potrivește.
+### Lunar
+Pagina **Sumar** arată sus, la **De făcut**, ce lipsește (factura, actul, citirea, zile de producție). Click pe un lucru deschide pagina lui.
+1. **Contor**: scrie cifrele citite (1.8.0, 2.8.0, totalul invertorului) și apasă **Salvează citirea**. Click pe un rând din listă îl corectează.
+2. **Facturi → ＋ Factură nouă**: indexul de început și prețurile vin din luna anterioară. Scrie indexul de sfârșit, iar când vine actul de achiziție, kWh vânduți și suma.
+3. **Producție → Aduce din Solarman** (F5).
 
 ## Cheia pentru SOLARMAN
 
@@ -37,7 +38,7 @@ Aplicația folosește **SOLARMAN OpenAPI**, iar accesul se cere o singură dată
 
 Parola și appSecret se păstrează în **Windows Credential Manager**, nu în fișiere și nu în git.
 
-Până primești cheia, producția se poate introduce manual în tab-ul Producție sau importa dintr-un CSV (**Fișier → Importă producție din CSV**).
+Până primești cheia, producția se poate introduce manual în pagina Producție sau importa dintr-un CSV (**Fișier → Importă producție din CSV**).
 
 ---
 
@@ -52,8 +53,14 @@ solar-evidenta/
 │   ├── db/
 │   │   ├── database.py         # SQLite + migrări numerotate
 │   │   └── repository.py       # tot accesul la date (UI-ul nu scrie SQL)
-│   ├── core/
-│   │   └── calculations.py     # calculele lunare și verificările (fără UI, testabile)
+│   ├── core/                   # calcule, fără interfață (testabile)
+│   │   ├── calculations.py     # calculele lunare și verificările
+│   │   ├── running.py          # luna în curs, înainte de factură
+│   │   ├── payback.py          # amortizarea
+│   │   ├── periods.py          # perioade libere, grupare pe luni / trimestre / ani
+│   │   ├── darkdays.py         # zilele fără lumină
+│   │   ├── todo.py             # „De făcut”
+│   │   └── format.py           # cum se scriu cifrele și datele
 │   ├── integrations/
 │   │   ├── solarman.py         # clientul SOLARMAN OpenAPI + sincronizare
 │   │   └── credentials.py      # secrete în Windows Credential Manager
@@ -63,13 +70,14 @@ solar-evidenta/
 │   ├── exporters/
 │   │   └── excel_report.py     # raport Excel: sumar + grilă zilnică
 │   └── ui/                     # interfața PySide6 (Qt)
-│       ├── main_window.py      # meniu, tab-uri, sincronizare în fundal
-│       ├── summary_tab.py      # 📊 Sumar
-│       ├── meter_tab.py        # 🔢 Contor (+ dialogul „Registre”)
-│       ├── invoices_tab.py     # 🧾 Facturi
-│       ├── production_tab.py   # ☀️ Producție
-│       ├── settings_dialog.py
-│       └── common.py
+│       ├── main_window.py      # meniul din stânga, meniul de sus, sincronizare, actualizări
+│       ├── pages/              # câte un fișier pentru fiecare pagină
+│       │   ├── summary.py  money.py  payback.py        # rezultate
+│       │   └── invoices.py  meter.py  production.py    # date introduse
+│       ├── dialogs/            # ferestrele: Setări, Solarman, ghidul contorului …
+│       ├── widgets.py          # piese comune: carduri, antet, câmp numeric, alegerea lunii
+│       ├── theme.py            # toate culorile și stilurile (luminos / întunecat)
+│       └── workers.py          # lucrurile lungi, pe alt fir
 ├── tests/                      # pytest: calcule, Solarman (simulat), importuri
 ├── installer/SolarEvidenta.iss # Inno Setup → Setup.exe
 ├── solar_evidenta.spec         # PyInstaller → .exe
@@ -80,7 +88,7 @@ solar-evidenta/
 
 Regula de bază: **calculele (`core/`) nu știu de interfață, iar interfața nu scrie SQL.** Așa poți schimba oricând UI-ul (de exemplu într-o aplicație web) fără să atingi logica.
 
-## Cum se calculează (la fel ca în Excel)
+## Cum se calculează
 
 | Mărime | Formula |
 |---|---|
@@ -101,10 +109,19 @@ Ideea: energia vândută în rețea o plătește FEE-Nord, energia cumpărată d
 
 Toleranța (implicit 2 kWh sau 2%) se schimbă din Setări.
 
+Metodele sunt cele standard:
+
+- **Autoconsum** = produs − dat în rețea. Se ia de pe contor (2.8.0). Un capăt de lună necitit se estimează între două citiri aflate la cel mult 100 de zile, după producția zilnică; fără citiri se ia de pe factură. Banii sunt mereu cei de pe act.
+- **Sumar → „După act / după contor”** are totalurile din ambele surse, plus trei sumare pe luni: după act, după contor și aplicație, diferența.
+- **Rata de autoconsum** = folosit direct / produs; **autosuficiența** = folosit direct / consum total.
+- **Câștig din panouri** = primit + economisit. **Ieșim în plus** = același câștig − factura plătită.
+- **Amortizare simplă, cumulată**: ritmul ultimelor 12 luni, cu panouri care pierd 0,5% pe an (mediana NREL), plus o variantă prudentă cu preț de vânzare la 53% (legea 251/2026, analiza ANRE).
+
 ## Adaugi lucruri pe parcurs
 
-- **Ce se citește de pe contor:** **Contor → Registre…** → adaugă un registru (de exemplu „Tarif noapte”). Nu e nevoie de cod.
+- **Ce se citește de pe contor:** **Contor → Ce se citește…** → adaugă un rând (de exemplu „Tarif noapte”). Nu e nevoie de cod.
 - **Un câmp nou în baza de date:** adaugă o migrare nouă la finalul `MIGRATIONS` în `db/database.py`. Nu modifica migrările vechi, iar la pornire se aplică singură.
+- **O pagină nouă:** un fișier în `ui/pages/` și o intrare în `MainWindow.NAV`.
 - **Un calcul nou:** se adaugă în `core/calculations.py`, cu test în `tests/test_calculations.py`.
 
 ## Dezvoltare
@@ -146,4 +163,3 @@ manual: **Ajutor → Verifică actualizări…**. Codul e în `solar_evidenta/up
 - Citire directă din loggerul invertorului în rețeaua locală ([pysolarmanv5](https://github.com/jmccrohan/pysolarmanv5)), fără cloud.
 - O poză cu factura, din care se completează câmpurile automat.
 - Sincronizare automată la pornire sau zilnic.
-- Prognoze: când se amortizează investiția.

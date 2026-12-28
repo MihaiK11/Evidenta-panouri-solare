@@ -11,8 +11,9 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from solar_evidenta.db.database import connect  # noqa: E402
 from solar_evidenta.db.repository import Repository  # noqa: E402
 from solar_evidenta.models import Invoice, InvoiceLine  # noqa: E402
-from solar_evidenta.ui import invoices_tab as it  # noqa: E402
-from solar_evidenta.ui.common import parse_num  # noqa: E402
+from solar_evidenta.ui.pages import invoices as it  # noqa: E402
+from solar_evidenta.ui.pages.invoice_lines import complete_period  # noqa: E402
+from solar_evidenta.ui.widgets import parse_num  # noqa: E402
 
 
 @pytest.mark.parametrize("text, value", [
@@ -23,11 +24,11 @@ def test_parse_num(text, value):
 
 
 def test_complete_period():
-    assert it.complete_period("31.10–26.11", "2026-11") == "31.10.2026–26.11.2026"
-    assert it.complete_period("31.10.2025–26.11.2025", "2026-11") == "31.10.2025–26.11.2025"
-    assert it.complete_period("30.11-31.12", "2026-12") == "30.11.2026-31.12.2026"
-    assert it.complete_period("27.12–31.01", "2027-01") == "27.12.2026–31.01.2027"
-    assert it.complete_period("tarif nou", "2027-01") == "tarif nou"
+    assert complete_period("31.10–26.11", "2026-11") == "31.10.2026–26.11.2026"
+    assert complete_period("31.10.2025–26.11.2025", "2026-11") == "31.10.2025–26.11.2025"
+    assert complete_period("30.11-31.12", "2026-12") == "30.11.2026-31.12.2026"
+    assert complete_period("27.12–31.01", "2027-01") == "27.12.2026–31.01.2027"
+    assert complete_period("tarif nou", "2027-01") == "tarif nou"
 
 
 @pytest.fixture

@@ -1,4 +1,4 @@
-"""Tab „Venit și cheltuieli”: fiecare sumă separat, pe orice perioadă.
+"""Pagina „Venit și cheltuieli”: fiecare sumă separat, pe orice perioadă.
 
 * sus: perioada (anul acesta, ultimele 12 luni, un an, toată, sau de la – până la) și gruparea
 * carduri: click pe unul = tabelul și graficul arată doar suma aceea, cu detaliile ei
@@ -13,12 +13,13 @@ from PySide6.QtGui import QBrush, QFont, QPainter
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QHeaderView, QLabel, QSplitter, QTableWidget,
                                QVBoxLayout, QWidget)
 
-from ..config import MONTHS_RO
-from ..core.calculations import summarize_from_repo
-from ..core.periods import Group, group, month_range, shift
-from . import theme
-from .common import MonthPicker, fmt, num_item, text_item
-from .summary_tab import Card
+from ...config import MONTHS_RO
+from ...core.calculations import summarize_from_repo
+from ...core.format import fmt, month_label
+from ...core.periods import group, Group, month_range, shift
+from .. import theme
+from ..dialogs.adjustments import AdjustmentsDialog, STAR_HINT
+from ..widgets import Card, MonthPicker, num_item, PageHeader, text_item
 
 # cheie -> (nume, atribut, culoare, explicație)
 MEASURES = {
@@ -28,12 +29,14 @@ MEASURES = {
     "cash": ("Rămâne în mână", "cash_net_lei", "accent", "Venit − cheltuit. Doar bani reali."),
     "saving": ("Economisit", "self_consumed_value_lei", "produced",
                "Cât ați fi plătit pe energia din panouri folosită direct de casă. Nu sunt bani primiți."),
+    "benefit": ("Câștig din panouri", "benefit_lei", "injected",
+                "Venit + economisit: cu cât stați mai bine decât dacă nu aveați panouri."),
     "gain": ("Ieșim în plus", "gain_lei", "injected", "Venit + economisit − cheltuit."),
 }
 # coloanele tabelului: (titlu, funcție(grup) -> valoare, zecimale); „Σ” = se adună în timp
 T = Group.total
 TABLES = {
-    "all": [(MEASURES[k][0] + "\n(lei)", lambda g, a=MEASURES[k][1]: T(g, a), 2) for k in MEASURES],
+    "all": [({"cash": "Rămâne\nîn mână", "benefit": "Câștig din\npanouri", "gain": "Ieșim\nîn plus"}.get(k, MEASURES[k][0]) + ("" if k in ("cash", "benefit", "gain") else "\n(lei)"), lambda g, a=MEASURES[k][1]: T(g, a), 2) for k in MEASURES],
     "income": [("Vândut\n(kWh)", lambda g: T(g, "injected_kwh"), 0),
                ("Preț mediu\n(lei/kWh)", lambda g: g.price("injected_lei", "injected_kwh"), 2),
                ("Primit pe\nvânzare (lei)", lambda g: T(g, "injected_lei"), 2),
@@ -43,10 +46,13 @@ TABLES = {
              ("Tarif mediu\n(lei/kWh)", lambda g: g.price("cost_lei", "consumed_kwh"), 2),
              ("Cheltuit\n(lei)", lambda g: T(g, "cost_lei"), 2)],
     "cash": [("Venit\n(lei)", lambda g: T(g, "income_lei"), 2), ("Cheltuit\n(lei)", lambda g: T(g, "cost_lei"), 2),
-             ("Rămâne în mână\n(lei)", lambda g: T(g, "cash_net_lei"), 2)],
+             ("Rămâne\nîn mână (lei)", lambda g: T(g, "cash_net_lei"), 2)],
     "saving": [("Produs\n(kWh)", lambda g: T(g, "produced_kwh"), 0),
                ("Folosit direct\nde casă (kWh)", lambda g: T(g, "self_consumed_kwh"), 0),
                ("Economisit\n(lei)", lambda g: T(g, "self_consumed_value_lei"), 2)],
+    "benefit": [("Venit\n(lei)", lambda g: T(g, "income_lei"), 2),
+                ("Economisit\n(lei)", lambda g: T(g, "self_consumed_value_lei"), 2),
+                ("Câștig din\npanouri (lei)", lambda g: T(g, "benefit_lei"), 2)],
     "gain": [("Venit\n(lei)", lambda g: T(g, "income_lei"), 2),
              ("Economisit\n(lei)", lambda g: T(g, "self_consumed_value_lei"), 2),
              ("Cheltuit\n(lei)", lambda g: T(g, "cost_lei"), 2),
@@ -84,6 +90,7 @@ class MoneyTab(QWidget):
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
+        root.addWidget(PageHeader("Venit și cheltuieli", "Fiecare sumă separat, pe orice perioadă"))
         top = QHBoxLayout()
         top.addWidget(QLabel("Perioada:"))
         self.preset = QComboBox()
@@ -126,6 +133,7 @@ class MoneyTab(QWidget):
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionMode(QTableWidget.NoSelection)
         self.table.setAlternatingRowColors(True)
+        self.table.cellClicked.connect(self._cell_clicked)
         split.addWidget(self.table)
         self.chart = QChart()
         self.chart.setBackgroundVisible(False)
@@ -147,13 +155,6 @@ class MoneyTab(QWidget):
         root.addWidget(split, 1)
 
     # --- perioada ------------------------------------------------------------------
-    def _first_month(self) -> str:
-        candidates = [i.month for i in self.repo.invoices()[:1]]
-        first = self.repo.first_production_day()
-        if first:
-            candidates.append(f"{first:%Y-%m}")
-        return min(candidates, default=f"{date.today():%Y-%m}")
-
     def refresh(self) -> None:
         """Reface lista de ani și cifrele, păstrând perioada aleasă."""
         years = self.repo.years_with_data()
@@ -176,7 +177,7 @@ class MoneyTab(QWidget):
         key, now = self.preset.currentData(), f"{date.today():%Y-%m}"
         if key != "custom":
             start, end = {"year": (f"{now[:4]}-01", now), "last12": (shift(now, -11), now),
-                          "all": (self._first_month(), now)}.get(key) or (f"{key}-01", f"{key}-12")
+                          "all": (self.repo.first_month() or now, now)}.get(key) or (f"{key}-01", f"{key}-12")
             self._filling = True
             self.start.setValue(start)
             self.end.setValue(end)
@@ -226,10 +227,17 @@ class MoneyTab(QWidget):
             text += (f"<br><span style='color:{theme.c('warn_fg')}'>⚠ "
                      + ("O lună nu are" if no_bill == 1 else f"{no_bill} luni nu au")
                      + " factura introdusă, deci sumele sunt incomplete.</span>")
+        if self.shown in ("all", "saving", "benefit", "gain") and any(s.self_note for s in self.rows):
+            text += (f"<br><span style='color:{theme.c('muted')}'>{STAR_HINT}.</span>")
         self.hint.setText(text)
-        groups = group(self.rows, self.by.currentData())
+        groups = self.groups = group(self.rows, self.by.currentData())
         self._fill_table(groups, whole)
         self._fill_chart(groups)
+
+    def _cell_clicked(self, row: int, col: int) -> None:
+        item = self.table.item(row, col)
+        if item and item.text().endswith("*"):
+            AdjustmentsDialog(self.groups[row].rows, self).exec()
 
     def _fill_table(self, groups: list[Group], whole: Group) -> None:
         cols = TABLES[self.shown]
@@ -238,18 +246,21 @@ class MoneyTab(QWidget):
         t.setColumnCount(len(cols) + 1)
         t.setHorizontalHeaderLabels(["Perioada"] + [c[0] for c in cols])
         t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         t.setRowCount(len(groups) + 1 if groups else 0)
         if not groups:
             return
         bold = QFont(t.font())
         bold.setBold(True)
-        running = 0.0
+        running = None               # gol până la prima lună cu cifre
         attr = MEASURES[self.shown][1] if self.shown != "all" else None
         for r, g in enumerate(groups + [whole]):
             total = r == len(groups)
             first = text_item(g.label)
             items = [first]
-            running += 0 if total or not attr else (g.total(attr) or 0)
+            now = g.total(attr) if attr and not total else None
+            if now is not None:
+                running = (running or 0) + now
             for title, value, decimals in cols:
                 v = running if value is None else value(g)
                 item = num_item(v, decimals)
@@ -257,7 +268,11 @@ class MoneyTab(QWidget):
                 if v is not None and (signed or v < 0):
                     item.setForeground(theme.qc("ok_fg" if v >= 0 else "warn_fg"))
                 items.append(item)
+            notes = [f"{month_label(s.month)}: {s.self_note}" for s in g.rows if s.self_note]
             for c, item in enumerate(items):
+                if notes and not total and c and ("Folosit" in cols[c - 1][0] or "Economisit" in cols[c - 1][0]):
+                    item.setToolTip("\n".join(notes) + "\n\nClick ca să vezi de ce.")
+                    item.setText((item.text() or "nu se știe") + " *")
                 if total:
                     item.setFont(bold)
                     item.setBackground(QBrush(theme.qc("header")))

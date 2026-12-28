@@ -1,88 +1,33 @@
-"""Fereastra principală: tab-uri, meniu, sincronizare în fundal."""
+"""Fereastra principală: paginile din meniul din stânga, meniul de sus, sincronizare, actualizări."""
 from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QMainWindow, QMessageBox, QProgressDialog, QTabWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QDialogButtonBox, QFileDialog,
+                               QFormLayout, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+                               QProgressDialog, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import __version__
+from .. import __version__, updater
 from ..config import APP_TITLE, db_path
+from ..core.calculations import month_bounds
+from ..core.format import days_text
 from ..exporters.excel_report import export_month, export_report, export_year
 from ..importers.csv_production import import_csv
 from ..importers.excel_legacy import import_workbook
-from ..integrations.solarman import SolarmanError, compare, sync_production
-from .. import updater
-from .invoices_tab import InvoicesTab
 from . import theme
-from .common import MonthPicker, YearCombo
-from .meter_tab import MeterTab
-from .money_tab import MoneyTab
-from .payback_tab import PaybackTab
-from .production_tab import ProductionTab
-from .settings_dialog import SettingsDialog, make_client
-from .summary_tab import SummaryTab
-from .sync_dialogs import PeriodDialog, SyncDialog, days_text
-
-
-class SyncWorker(QObject):
-    """Rulează sincronizarea Solarman pe alt fir, ca fereastra să nu înghețe."""
-    finished = Signal(object)     # SyncReport
-    progress = Signal(int, int)
-    failed = Signal(str)
-
-    def __init__(self, client, station_id: int, period=None):
-        super().__init__()
-        self.client, self.station_id, self.period = client, station_id, period
-
-    def run(self) -> None:
-        try:
-            # conexiune SQLite separată: obiectele sqlite nu se pot folosi între fire
-            from ..db import Repository, connect
-            repo = Repository(connect(db_path()))
-            if self.period:      # doar aduce și compară; salvarea se face după confirmare
-                start, end = self.period
-                rows = self.client.daily_production(self.station_id, start, end,
-                                                    progress=lambda a, b: self.progress.emit(a, b))
-                self.finished.emit(compare(repo, rows, start, end))
-            else:
-                self.finished.emit(sync_production(repo, self.client, self.station_id))
-        except SolarmanError as exc:
-            self.failed.emit(str(exc))
-        except Exception as exc:  # noqa: BLE001
-            self.failed.emit(f"Eroare neașteptată: {exc}")
-
-
-class UpdateWorker(QObject):
-    """Verifică (și, la cerere, descarcă) o versiune nouă, pe alt fir."""
-    found = Signal(object)        # ReleaseInfo
-    progress = Signal(int, int)
-    downloaded = Signal(str)
-    failed = Signal(str)
-
-    def __init__(self, repo_name: str, info=None):
-        super().__init__()
-        self.repo_name, self.info = repo_name, info
-
-    def check(self) -> None:
-        try:
-            self.found.emit(updater.check_latest(self.repo_name))
-        except updater.UpdateError as exc:
-            self.failed.emit(str(exc))
-        except Exception as exc:  # noqa: BLE001 — utilizatorul trebuie să vadă ceva, orice s-ar întâmpla
-            self.failed.emit(f"Eroare neașteptată: {exc}")
-
-    def download(self) -> None:
-        try:
-            path = updater.download(self.info, progress=lambda a, b: self.progress.emit(a, b))
-            self.downloaded.emit(str(path))
-        except updater.UpdateError as exc:
-            self.failed.emit(str(exc))
-        except Exception as exc:  # noqa: BLE001
-            self.failed.emit(f"Eroare neașteptată: {exc}")
+from .dialogs.settings import make_client, SettingsDialog
+from .dialogs.solarman import PeriodDialog, SyncDialog
+from .pages.invoices import InvoicesTab
+from .pages.meter import MeterTab
+from .pages.money import MoneyTab
+from .pages.payback import PaybackTab
+from .pages.production import ProductionTab
+from .pages.summary import SummaryTab
+from .widgets import MonthPicker, YearCombo
+from .workers import SyncWorker, UpdateWorker
 
 
 class MainWindow(QMainWindow):
@@ -90,37 +35,101 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.repo = repo
         self.setWindowTitle(f"{APP_TITLE}  v{__version__}")
-        self.resize(1180, 760)
         self._thread: QThread | None = None
 
-        self.tabs = QTabWidget()
         self.summary = SummaryTab(repo)
-        self.production = ProductionTab(repo)
-        self.meter = MeterTab(repo)
-        self.invoices = InvoicesTab(repo)
-        self.payback = PaybackTab(repo)
         self.money = MoneyTab(repo)
-        self.tabs.addTab(self.summary, "📊  Sumar")
-        self.tabs.addTab(self.money, "💵  Venit și cheltuieli")
-        self.tabs.addTab(self.meter, "🔢  Contor")
-        self.tabs.addTab(self.invoices, "🧾  Facturi")
-        self.tabs.addTab(self.production, "☀️  Producție")
-        self.tabs.addTab(self.payback, "💰  Amortizare")
-        self.setCentralWidget(self.tabs)
+        self.payback = PaybackTab(repo)
+        self.invoices = InvoicesTab(repo)
+        self.meter = MeterTab(repo)
+        self.production = ProductionTab(repo)
+        self.pages = QStackedWidget()
+        self.nav: dict[str, QPushButton] = {}
+        central = QWidget()
+        lay = QHBoxLayout(central)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self._build_nav())
+        lay.addWidget(self.pages, 1)
+        self.setCentralWidget(central)
+        self.nav["summary"].setChecked(True)
 
         for tab in (self.production, self.meter, self.invoices):
             tab.data_changed.connect(self.refresh_all)
         self.production.sync_requested.connect(self.sync_solarman)
         self.production.period_requested.connect(self.sync_period)
-        self.tabs.currentChanged.connect(lambda _: self.refresh_current())
+        self.summary.navigate.connect(self._open_todo)
+        self.summary.open_meter.connect(lambda: self.go_to("meter"))
 
         self._menus()
         self.refresh_all()
-        self.statusBar().showMessage(f"Baza de date: {db_path()}")
+        # bara de jos apare doar când are ceva de spus
+        self.statusBar().messageChanged.connect(lambda text: self.statusBar().setVisible(bool(text)))
+        self.statusBar().hide()
+        self._restore_size()
         self._upd_thread: QThread | None = None
         self._upd_silent = True
         if self.repo.get_setting("auto_update_check", "1") != "0":
             QTimer.singleShot(4000, lambda: self.check_updates(silent=True))
+
+    # --- meniul din stânga ----------------------------------------------------------
+    NAV = [("REZULTATE", [("summary", "Sumar"), ("money", "Venit și cheltuieli"), ("payback", "Amortizare")]),
+           ("DATE INTRODUSE", [("invoices", "Facturi"), ("meter", "Contor"), ("production", "Producție")])]
+    ICONS = {"summary": "📊", "money": "💵", "payback": "💰", "invoices": "🧾", "meter": "🔢", "production": "☀️"}
+
+    def _build_nav(self) -> QFrame:
+        nav = QFrame()
+        nav.setObjectName("Nav")
+        nav.setFixedWidth(182)
+        lay = QVBoxLayout(nav)
+        lay.setContentsMargins(8, 4, 8, 8)
+        lay.setSpacing(2)
+        group = QButtonGroup(self)
+        number = 0
+        for title, items in self.NAV:
+            label = QLabel(title)
+            label.setObjectName("NavGroup")
+            lay.addWidget(label)
+            for key, name in items:
+                number += 1
+                b = QPushButton(f"{self.ICONS[key]}  {name}")
+                b.setObjectName("NavItem")
+                b.setCheckable(True)
+                b.setCursor(Qt.PointingHandCursor)
+                b.setShortcut(f"Ctrl+{number}")
+                b.setToolTip(f"Ctrl+{number}")
+                b.clicked.connect(lambda _=False, k=key: self.go_to(k))
+                group.addButton(b)
+                lay.addWidget(b)
+                self.nav[key] = b
+                self.pages.addWidget(getattr(self, key))
+        lay.addStretch()
+        for i in range(self.pages.count()):
+            self.pages.widget(i).layout().setContentsMargins(16, 12, 16, 12)
+        return nav
+
+    def go_to(self, key: str) -> None:
+        self.nav[key].setChecked(True)
+        self.nav[key].setFocus()
+        self.pages.setCurrentWidget(getattr(self, key))
+        self.refresh_current()
+
+    def _open_todo(self, item) -> None:
+        self.go_to(item.page)
+        if item.page == "invoices" and item.month:
+            self.invoices.open_month(item.month)
+
+    def _restore_size(self) -> None:
+        """Mărimea de data trecută; prima dată, cât încape pe ecran."""
+        saved = self.repo.get_setting("window_geometry")
+        if saved and self.restoreGeometry(QByteArray.fromBase64(saved.encode())):
+            return
+        screen = self.screen().availableGeometry()
+        self.resize(min(1360, screen.width() - 40), min(860, screen.height() - 60))
+
+    def closeEvent(self, event) -> None:
+        self.repo.set_setting("window_geometry", bytes(self.saveGeometry().toBase64()).decode())
+        super().closeEvent(event)
 
     def _menus(self) -> None:
         def act(menu, text, slot, shortcut=None):
@@ -276,7 +285,7 @@ class MainWindow(QMainWindow):
 
     # --- reîmprospătare ---------------------------------------------------
     def refresh_current(self) -> None:
-        self.tabs.currentWidget().refresh()
+        self.pages.currentWidget().refresh()
 
     def refresh_all(self) -> None:
         for tab in (self.summary, self.money, self.production, self.meter, self.invoices, self.payback):
@@ -293,7 +302,10 @@ class MainWindow(QMainWindow):
     def sync_period(self) -> None:
         if self._thread is not None or not self._solarman_ready():
             return
-        dlg = PeriodDialog(self.repo.first_production_day(),
+        # tot istoricul: de la prima factură sau citire, nu doar de la prima zi cu producție
+        starts = [month_bounds(i.month)[0] for i in self.repo.invoices()[:1]] \
+            + [r.read_on for r in self.repo.readings()[:1]] + [d for d in [self.repo.first_production_day()] if d]
+        dlg = PeriodDialog(min(starts, default=None),
                            self.repo.get_setting("solarman_replace_all", "1") != "0", self)
         if dlg.exec():
             self.repo.set_setting("solarman_replace_all", "1" if dlg.replace_all.isChecked() else "0")

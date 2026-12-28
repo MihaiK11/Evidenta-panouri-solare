@@ -12,19 +12,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout,
                                QHeaderView, QLabel, QPushButton, QTableWidget, QVBoxLayout)
 
-from ..integrations.solarman import SyncReport
-from . import theme
-from .common import date_to_qdate, fmt, num_item, qdate_to_date, text_item
+from ...core.format import days_text, fmt, WEEKDAYS
+from ...integrations.solarman import SyncReport
+from .. import theme
+from ..widgets import date_to_qdate, num_item, qdate_to_date, text_item
 
 SOURCE_TEXT = {"solarman": "Solarman", "manual": "scris de mână", "excel": "Excel", "csv": "CSV",
                "dark": "🌙 fără lumină"}
-WEEKDAYS = ["luni", "marți", "miercuri", "joi", "vineri", "sâmbătă", "duminică"]
-
-
-def days_text(n: int) -> str:
-    if n == 1:
-        return "1 zi"
-    return f"{n} zile" if n % 100 < 20 and (n < 20 or n % 100 > 0) else f"{n} de zile"
 
 
 class PeriodDialog(QDialog):
@@ -228,5 +222,5 @@ class SyncDialog(QDialog):
             lines.append(f"<span style='color:{warn}'>Solarman nu a trimis nicio zi pentru perioada asta.</span>")
         self.head.setText("<br>".join(lines))
         if p:
-            self.save_btn.setText(f"💾  Salvează {days_text(len(rows))}" if rows else "Nimic de salvat")
+            self.save_btn.setText(f"Salvează {days_text(len(rows))}" if rows else "Nimic de salvat")
             self.save_btn.setEnabled(bool(rows))

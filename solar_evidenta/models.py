@@ -113,6 +113,17 @@ class Invoice:
 
 @dataclass
 class MonthSummary:
+    @property
+    def benefit_lei(self) -> float | None:
+        """Câștigul adus de panouri, metoda standard: primit + economisit.
+
+        E diferența față de cum ar fi fost fără panouri: atunci plăteați (plătit + economisit),
+        acum rămâne (plătit − primit). Factura de curent nu se scade: ar fi existat oricum.
+        """
+        if self.income_lei is None and self.self_consumed_value_lei is None:
+            return None
+        return (self.income_lei or 0.0) + (self.self_consumed_value_lei or 0.0)
+
     month: str  # YYYY-MM
     produced_kwh: float | None = None          # suma zilelor (aplicație)
     production_days: int = 0                   # câte zile au date
@@ -125,6 +136,15 @@ class MonthSummary:
     injected_lei: float | None = None
     self_consumed_kwh: float | None = None     # produs - injectat
     self_consumed_value_lei: float | None = None
+    exported_kwh: float | None = None          # plecat fizic în rețea: contorul 2.8.0, altfel factura
+    exported_source: str = ""                  # contor | contor (estimat…) | factură
+    meter_export_kwh: float | None = None      # dat în rețea după contor, pe toată luna
+    meter_import_kwh: float | None = None      # cumpărat după contor, pe toată luna
+    meter_estimated: bool = False              # un capăt de lună e calculat între două citiri
+    buy_price: float | None = None             # prețul folosit la „economisit”
+    self_raw_kwh: float | None = None          # produs − dat în rețea, înainte de corecție
+    self_unsolved_kwh: float = 0.0             # minusul care nu a încăput în lunile vecine
+    self_note: str = ""                        # de ce „folosit direct” e corectat sau necunoscut
     house_consumption_kwh: float | None = None  # din rețea + din panouri
     balance_lei: float | None = None           # sold cumulat la sfârșitul lunii
     income_lei: float | None = None            # primit de la furnizor + compensații

@@ -11,7 +11,7 @@ Ce se importă:
 
 Coloanele se găsesc după titlurile din antet, nu după litere, pentru că
 s-au mutat de la un an la altul. Citirile „Date contor” nu se importă (au fost
-folosite diferit de la lună la lună) — de acum se introduc în tab-ul Contor.
+folosite diferit de la lună la lună) — de acum se introduc în pagina Contor.
 """
 from __future__ import annotations
 

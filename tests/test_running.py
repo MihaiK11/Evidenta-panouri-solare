@@ -49,4 +49,4 @@ def test_daily_sum_used_when_inverter_dates_differ():
 
 def test_describe_difference():
     txt = describe_difference({"Contor": 452.7, "Aplicație": 450.0})
-    assert "2.7 kWh" in txt and "0.6%" in txt
+    assert "2,7 kWh" in txt and "0,6%" in txt

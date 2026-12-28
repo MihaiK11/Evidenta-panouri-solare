@@ -7,18 +7,24 @@ Două moduri de calcul:
 * „cash”    — venit − cheltuit: primit (+ compensații) − plătit la factură.
   Doar banii care intră și ies din buzunar, fără economie. Luna poate ieși pe minus.
 
-Ritmul pentru estimare = media ultimelor 12 luni cu date (un an întreg prinde și
-vara, și iarna; o medie pe câteva luni de vară ar promite prea mult).
+Metoda: amortizare simplă, cumulată (investiția netă față de câștigul adunat). Pentru viitor:
+* ritmul = media ultimelor 12 luni cu date (un an întreg prinde și vara, și iarna);
+* panourile pierd DEGRADATION pe an (mediana din studiul NREL, Jordan & Kurtz: 0,5%/an);
+* varianta prudentă: energia vândută se plătește mai prost (PRUDENT_SALE). Legea 251/2026 leagă
+  prețul de bursa din România; după analiza ANRE, în 2025 prosumatorii ar fi primit 51,3 mil. lei
+  în loc de 96,1 mil. lei, adică cam 53%.
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 
 from ..models import MonthSummary
 
 
 MODES = ("benefit", "cash")
+DEGRADATION = 0.005
+PRUDENT_SALE = 0.53
+MAX_YEARS = 60
 
 
 @dataclass
@@ -34,6 +40,9 @@ class Payback:
     months_left: int | None = None
     payback_month: str | None = None         # luna estimată în care se acoperă investiția
     done_month: str | None = None            # luna în care s-a acoperit deja (dacă e cazul)
+    prudent_months: int | None = None        # la fel, dacă energia vândută se plătește PRUDENT_SALE
+    prudent_month: str | None = None
+    projection: list[tuple[str, float]] = field(default_factory=list)      # suma adunată, pe viitor
     cumulative: list[tuple[str, float]] = field(default_factory=list)
     per_year: dict[int, float] = field(default_factory=dict)
 
@@ -51,9 +60,23 @@ class Payback:
 def month_benefit(s: MonthSummary, mode: str = "benefit") -> float | None:
     if mode == "cash":
         return s.cash_net_lei
-    if s.income_lei is None and s.self_consumed_value_lei is None:
-        return None
-    return (s.income_lei or 0.0) + (s.self_consumed_value_lei or 0.0)
+    return s.benefit_lei
+
+
+def project(remaining: float, producing: float, fixed: float = 0.0) -> list[float]:
+    """Câștigul pe fiecare lună viitoare până se acoperă `remaining` (gol = nu se acoperă).
+
+    producing = partea care vine din producție (scade cu DEGRADATION pe an); fixed = restul,
+    de ex. factura plătită, cu minus.
+    """
+    out, left = [], remaining
+    while left > 0:
+        gain = producing * (1 - DEGRADATION) ** (len(out) / 12) + fixed
+        if gain <= 0 or len(out) >= MAX_YEARS * 12:
+            return []
+        out.append(gain)
+        left -= gain
+    return out
 
 
 def add_months(month: str, n: int) -> str:
@@ -96,7 +119,21 @@ def payback(summaries: list[MonthSummary], invested: float, start_month: str,
     if p.remaining <= 0:
         p.months_left = 0
         p.payback_month = p.done_month
-    elif p.avg_month > 0:
-        p.months_left = math.ceil(p.remaining / p.avg_month)
-        p.payback_month = add_months(p.last_month, p.months_left)
+    else:
+        months = [by_month[m] for m in with_data[-12:]]
+        income = sum(s.income_lei or 0 for s in months) / len(months)
+        rest = p.avg_month - income              # economisit sau, în modul „cash”, − plătit
+        producing, fixed = (income, rest) if mode == "cash" else (income + rest, 0.0)
+        ahead = project(p.remaining, producing, fixed)
+        if ahead:
+            p.months_left = len(ahead)
+            p.payback_month = add_months(p.last_month, p.months_left)
+            total = p.recovered
+            for i, gain in enumerate(ahead, start=1):
+                total += gain
+                p.projection.append((add_months(p.last_month, i), total))
+        prudent = project(p.remaining, producing - income * (1 - PRUDENT_SALE), fixed)
+        if prudent:
+            p.prudent_months = len(prudent)
+            p.prudent_month = add_months(p.last_month, p.prudent_months)
     return p

@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QVBoxLayout)
+                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout)
 
-from ..integrations import credentials
-from ..integrations.solarman import DEFAULT_BASE_URL, SolarmanClient, SolarmanError
-from .common import MonthPicker, NumField
+from ...integrations import credentials
+from ...integrations.solarman import DEFAULT_BASE_URL, SolarmanClient, SolarmanError
+from ..widgets import MonthPicker, NumField
 
 
 def make_client(repo) -> SolarmanClient | None:

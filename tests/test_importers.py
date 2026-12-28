@@ -73,6 +73,6 @@ def test_csv_formats(tmp_path):
 def test_parse_pasted_excel_column_row_and_gaps():
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from solar_evidenta.ui.production_tab import parse_pasted
+    from solar_evidenta.ui.dialogs.paste_days import parse_pasted
     assert parse_pasted("31,5\r\n28\r\n\r\n12,25\r\n") == [31.5, 28.0, None, 12.25]
     assert parse_pasted("10\t11\t\t13\n") == [10.0, 11.0, None, 13.0]

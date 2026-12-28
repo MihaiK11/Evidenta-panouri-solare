@@ -1,54 +1,43 @@
-"""Tab „Contor”: aici se notează cifrele citite o dată pe lună.
+"""Pagina „Contor”: aici se notează cifrele citite o dată pe lună.
 
 Din ele aplicația calculează cât s-a consumat / vândut / produs în fiecare lună
 și le compară cu factura și cu aplicația Solarman.
 
-* sus: ce e tab-ul + când a fost ultima citire
+* sus: ce e pagina + când a fost ultima citire
 * mijloc: câte un card pentru fiecare cifră de citit; același formular corectează o citire veche
 * jos: „Citirile introduse” (un rând pe zi; clic pe rând = corectezi) și „Comparație pe luni”
 """
 from __future__ import annotations
 
+import sqlite3
 from datetime import date, timedelta
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
-                               QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QSplitter, QTableWidget, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDateEdit, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+                               QPushButton, QSizePolicy, QTableWidget, QTabWidget, QVBoxLayout, QWidget)
 
-from ..config import MONTHS_RO
-from ..core.calculations import month_key, summarize_from_repo
-from ..core.running import NORMAL_CAUSES, describe_difference, running_month
-from ..models import MeterReading
-from . import theme
-from .common import NumField, confirm, date_to_qdate, fmt, num_item, qdate_to_date, text_item
+from ...config import MONTHS_RO
+from ...core.calculations import month_key, summarize_from_repo
+from ...core.format import fmt, fmt_exact
+from ...core.move_readings import candidates, MOVED_NOTE
+from ...core.running import describe_difference, NORMAL_CAUSES, running_month
+from ...models import MeterReading
+from .. import theme
+from ..dialogs.meter import MeterGuideDialog, RegistersDialog
+from ..dialogs.move_readings import MoveReadingsDialog
+from ..widgets import (confirm, date_to_qdate, num_item, NumField, PageHeader, qdate_to_date, scrollable,
+                       set_banner, text_item)
 
-KINDS = {
-    "import": "Consum din rețea",
-    "export": "Injectat în rețea",
-    "production": "Producție panouri",
-    "other": "Altceva",
-}
 ICONS = {"import": "⬇", "export": "⬆", "production": "☀", "other": "•"}
+# unde se citește cifra, pe scurt (detaliile sunt în „Cum citesc contorul”)
 HELP = {
-    "import": "Pe ecranul contorului: codul 1.8.0 (A+).\nEnergia luată din rețea.",
-    "export": "Pe ecranul contorului: codul 2.8.0 (A−).\nEnergia dată în rețea.",
-    "production": "Din aplicația Solarman: producția totală\n(„Total”), nu cea de azi.",
+    "import": "Contorul electric, codul 1.8.0",
+    "export": "Contorul electric, codul 2.8.0",
+    "production": "Aplicația Solarman, „Total”",
     "other": "",
 }
-SOURCE = {"production": "Din aplicația Solarman"}
-# după codul registrului (au prioritate față de tip)
-HELP_BY_CODE = {
-    "inverter": "Pe ecranul invertorului: apasă ˅ până apare\n„Total: … kWh” (nu „Today”).",
-}
-SOURCE_BY_CODE = {"inverter": "De pe ecranul invertorului"}
-
-
-def fmt_reading(v: float) -> str:
-    """Citirile se afișează cum apar pe ecran: cu zecimale doar dacă au."""
-    return fmt(v, 0 if float(v).is_integer() else 3)
+HELP_BY_CODE = {"inverter": "Ecranul invertorului, „Total” (nu „Today”)"}      # au prioritate față de tip
 
 
 class RegisterCard(QFrame):
@@ -65,22 +54,16 @@ class RegisterCard(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 12)
         lay.setSpacing(4)
-        title = QLabel(f"{ICONS.get(reg.kind, '•')}  {reg.name}")
+        title = QLabel(f"{ICONS.get(reg.kind, '•')}  {reg.name.split(' (')[0]}")
+        title.setToolTip(reg.name)
         f = QFont(title.font())
         f.setBold(True)
         f.setPointSize(f.pointSize() + 1)
         title.setFont(f)
         lay.addWidget(title)
-        src = QLabel(SOURCE_BY_CODE.get(reg.code) or SOURCE.get(reg.kind, "De pe contorul electric"))
-        src.setObjectName("CardSub")
-        lay.addWidget(src)
-        help_text = HELP_BY_CODE.get(reg.code) or HELP.get(reg.kind)
-        if help_text:
-            hl = QLabel(help_text)
-            hl.setObjectName("Muted")
-            hl.setWordWrap(True)
-            lay.addWidget(hl)
-        lay.addSpacing(4)
+        help_label = QLabel(HELP_BY_CODE.get(reg.code) or HELP.get(reg.kind, ""))
+        help_label.setObjectName("CardSub")
+        lay.addWidget(help_label)
         self.last_label = QLabel()
         lay.addWidget(self.last_label)
         self.field = NumField("scrie cifra de acum")
@@ -105,7 +88,7 @@ class RegisterCard(QFrame):
         self.last = next((r for r in reversed(others) if r.read_on < when), None)
         self.next = next((r for r in others if r.read_on > when), None)
         label = "Citirea dinainte" if self.next or editing else "Ultima citire"
-        self.last_label.setText(f"{label}: <b>{fmt_reading(self.last.value)}</b> pe {self.last.read_on:%d.%m.%Y}"
+        self.last_label.setText(f"{label}: <b>{fmt_exact(self.last.value)}</b> pe {self.last.read_on:%d.%m.%Y}"
                                 if self.last else "Nicio citire înainte")
         self.update_diff()
 
@@ -114,9 +97,9 @@ class RegisterCard(QFrame):
         if v is None:
             return None
         if self.last and v < self.last.value:
-            return f"mai mic decât citirea din {self.last.read_on:%d.%m.%Y} ({fmt_reading(self.last.value)})"
+            return f"mai mic decât citirea din {self.last.read_on:%d.%m.%Y} ({fmt_exact(self.last.value)})"
         if self.next and v > self.next.value:
-            return f"mai mare decât citirea din {self.next.read_on:%d.%m.%Y} ({fmt_reading(self.next.value)})"
+            return f"mai mare decât citirea din {self.next.read_on:%d.%m.%Y} ({fmt_exact(self.next.value)})"
         return None
 
     def update_diff(self) -> None:
@@ -155,23 +138,11 @@ class MeterTab(QWidget):
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
-        # --- ce e aici + starea citirilor
-        intro = QFrame()
-        intro.setObjectName("Card")
-        il = QHBoxLayout(intro)
-        il.setContentsMargins(16, 10, 16, 10)
-        text = QLabel(
-            "<b>Ce e aici:</b> o dată pe lună (ideal pe 1) notezi cifrele de pe contorul electric "
-            "și producția totală din aplicația Solarman. Din diferența dintre două citiri aplicația află "
-            "<b>cât s-a consumat, vândut și produs</b> în lună și <b>verifică factura</b>.")
-        text.setWordWrap(True)
-        il.addWidget(text, 1)
+        header = PageHeader("Contor", "O dată pe lună, ideal pe 1: cifrele de pe contor și de pe invertor")
         self.status = QLabel()
         self.status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        il.addWidget(self.status)
-        root.addWidget(intro)
-
-        split = QSplitter(Qt.Vertical)
+        header.actions.addWidget(self.status)
+        root.addWidget(header)
 
         # --- citire nouă
         entry = QWidget()
@@ -224,7 +195,8 @@ class MeterTab(QWidget):
         for w in (self.del_btn, self.cancel_btn, self.save_btn):
             save_row.addWidget(w)
         el.addLayout(save_row)
-        split.addWidget(entry)
+        entry.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        root.addWidget(entry)
 
         self.lower = QTabWidget()
         # --- citirile introduse: un rând pe zi
@@ -235,7 +207,18 @@ class MeterTab(QWidget):
                      "cifrele apar sus, în formular. Sub fiecare cifră: cu cât a crescut de la citirea dinainte.")
         tip.setObjectName("Muted")
         tip.setWordWrap(True)
-        rl0.addWidget(tip)
+        tip_row = QHBoxLayout()
+        tip_row.addWidget(tip, 1)
+        self.move_btn = QPushButton("Mută citiri din Excel la 2.8.0…")
+        self.move_btn.setToolTip("Unele cifre din Excel trecute la producție sunt, de fapt, de pe contor. "
+                                 "Vezi lista și alegi tu.")
+        self.move_btn.clicked.connect(self._move_readings)
+        self.undo_btn = QPushButton("Pune-le înapoi")
+        self.undo_btn.setToolTip("Citirile mutate la 2.8.0 se întorc la „Producție totală (aplicație)”")
+        self.undo_btn.clicked.connect(self._undo_move)
+        tip_row.addWidget(self.move_btn, 0, Qt.AlignTop)
+        tip_row.addWidget(self.undo_btn, 0, Qt.AlignTop)
+        rl0.addLayout(tip_row)
         self.days_table = QTableWidget(0, 0)
         self.days_table.verticalHeader().hide()
         self.days_table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -271,6 +254,7 @@ class MeterTab(QWidget):
         ])
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionMode(QTableWidget.NoSelection)
         self.table.setAlternatingRowColors(True)
@@ -281,11 +265,9 @@ class MeterTab(QWidget):
         legend.setObjectName("Muted")
         legend.setWordWrap(True)
         hl.addWidget(legend)
-        self.lower.addTab(hist, "📊  Comparație pe luni (contor, factură, aplicație)")
-        split.addWidget(self.lower)
-        split.setSizes([310, 440])
-        split.setChildrenCollapsible(False)
-        root.addWidget(split, 1)
+        self.table.setMinimumHeight(200)
+        self.lower.addTab(scrollable(hist), "📊  Comparație pe luni (contor, factură, aplicație)")
+        root.addWidget(self.lower, 1)
 
         # starea formularului
         self._days: list[date] = []
@@ -349,7 +331,7 @@ class MeterTab(QWidget):
             c.set_context(when, ed)
         warn = theme.c("warn_fg")
         exists = when in self._days and when != ed
-        color = theme.c("injected")
+        color = "injected"
         if ed is not None:
             self.title.setText("Corectare")
             text = f"✏️ &nbsp;Corectezi citirea din <b>{ed:%d.%m.%Y}</b>"
@@ -357,7 +339,7 @@ class MeterTab(QWidget):
                 text += f" → se mută pe <b>{when:%d.%m.%Y}</b>"
             if self._dirty:
                 text += f" — <span style='color:{warn}'>modificări nesalvate</span>"
-            color = theme.c("accent")
+            color = "accent"
         else:
             self.title.setText("Citire nouă")
             text = (f"✓ &nbsp;<span style='color:{theme.c('ok_fg')}'>{self._saved_msg}</span>" if self._saved_msg else
@@ -365,10 +347,8 @@ class MeterTab(QWidget):
         if exists and not self._saved_msg:
             text += (f"<br><span style='color:{warn}'>⚠ Pe {when:%d.%m.%Y} există deja o citire: "
                      "cifrele scrise aici le înlocuiesc pe cele de acolo.</span>")
-        self.mode_label.setText(text)
-        self.mode_label.setStyleSheet(f"background:{theme.c('header')}; border-left:4px solid {color}; "
-                                      "border-radius:4px; padding:7px 10px;")
-        self.save_btn.setText("💾  Salvează modificările" if ed else "💾  Salvează citirea")
+        set_banner(self.mode_label, text, color)
+        self.save_btn.setText("Salvează modificările" if ed else "Salvează citirea")
         self.del_btn.setVisible(ed is not None)
         self.cancel_btn.setVisible(ed is not None)
 
@@ -472,19 +452,19 @@ class MeterTab(QWidget):
             for reg in regs:
                 r = cells.get(reg.id)
                 old = before.get((day, reg.id))
-                item = text_item("—" if r is None else fmt_reading(r.value))
+                item = text_item("—" if r is None else fmt_exact(r.value))
                 item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if r is None:
                     item.setForeground(theme.qc("muted"))
                 elif old:
                     delta = r.value - old.value
-                    item.setText(f"{fmt_reading(r.value)}\n{'+' if delta >= 0 else '−'}{fmt(abs(delta), 0)} kWh")
-                    item.setToolTip(f"Față de {old.read_on:%d.%m.%Y}: {fmt_reading(old.value)}")
+                    item.setText(f"{fmt_exact(r.value)}\n{'+' if delta >= 0 else '−'}{fmt(abs(delta), 0)} kWh")
+                    item.setToolTip(f"Față de {old.read_on:%d.%m.%Y}: {fmt_exact(old.value)}")
                     if delta < 0:
                         item.setBackground(theme.qc("warn_bg"))
                         item.setForeground(theme.qc("warn_fg"))
                         item.setToolTip(f"⚠ Mai mic decât citirea din {old.read_on:%d.%m.%Y} "
-                                        f"({fmt_reading(old.value)}). Una dintre cifre e greșită.")
+                                        f"({fmt_exact(old.value)}). Una dintre cifre e greșită.")
                 items.append(item)
             note = text_item(" / ".join(dict.fromkeys(r.note for r in cells.values() if r.note)))
             note.setToolTip(note.text())
@@ -496,15 +476,17 @@ class MeterTab(QWidget):
             box = QWidget()
             bl = QHBoxLayout(box)
             bl.setContentsMargins(6, 2, 6, 2)
-            fix = QPushButton("✏️ Corectează")
+            fix = QPushButton("Corectează")
+            fix.setProperty("small", True)
             fix.clicked.connect(lambda _=False, x=day: self._edit_day(x))
-            rm = QPushButton("🗑")
+            rm = QPushButton("Șterge")
+            rm.setProperty("small", True)
             rm.setToolTip("Șterge citirea din ziua asta")
             rm.clicked.connect(lambda _=False, x=day: self._delete_day(x))
             bl.addWidget(fix)
             bl.addWidget(rm)
             t.setCellWidget(i, len(regs) + 2, box)
-            t.setRowHeight(i, 46)
+            t.setRowHeight(i, 40)
 
     # --- stare + tabel pe luni ---------------------------------------------
     def refresh(self) -> None:
@@ -512,6 +494,8 @@ class MeterTab(QWidget):
         if self._editing and not any(r.read_on == self._editing for r in readings):
             self._editing, self._dirty = None, False     # a fost ștearsă din altă parte
         self._fill_days(readings)
+        self.move_btn.setVisible(any(c.suggested for c in self._candidates()))
+        self.undo_btn.setVisible(bool(self._moved()))
         self._build_cards(readings)
         if readings:
             last = max(r.read_on for r in readings)
@@ -609,7 +593,7 @@ class MeterTab(QWidget):
                     value, src = s.invoice.index_start, "de pe factura lunii"
                 item = num_item(value, 0 if value is None or float(value).is_integer() else 1)
                 if src:
-                    item.setToolTip(f"Index la începutul lunii: {fmt_reading(value)} ({src})")
+                    item.setToolTip(f"Index la începutul lunii: {fmt_exact(value)} ({src})")
                 self.table.setItem(r, c, item)
             col = 3
             for key, labels in groups:
@@ -627,118 +611,49 @@ class MeterTab(QWidget):
                     self.table.setItem(r, col, item)
                     col += 1
 
+    # --- citirile din Excel puse la registrul greșit ---------------------------------------
+    def _candidates(self) -> list:
+        wrong, export = self.repo.register_by_code("production"), self.repo.register_by_code("export")
+        if not wrong or not export:
+            return []
+        readings = self.repo.readings(wrong.id)
+        if not readings:
+            return []
+        made = self.repo.production_between(readings[0].read_on, readings[-1].read_on)
+        return candidates(readings, self.repo.readings(export.id), {d: v for d, (v, _src) in made.items()},
+                          self.repo.invoices())
+
+    def _moved(self) -> list[int]:
+        export = self.repo.register_by_code("export")
+        return [r.id for r in self.repo.readings(export.id) if MOVED_NOTE in (r.note or "")] if export else []
+
+    def _move_readings(self) -> None:
+        dlg = MoveReadingsDialog(self._candidates(), self)
+        if dlg.exec():
+            self._after_move(dlg.selected_ids(), "export")
+
+    def _undo_move(self) -> None:
+        ids = self._moved()
+        if confirm(self, "Pune citirile înapoi", f"Muți înapoi cele {len(ids)} citiri la „Producție totală "
+                                                "(aplicație)”?"):
+            self._after_move(ids, "production")
+
+    def _after_move(self, ids: list[int], code: str) -> None:
+        if not self._discard_ok():
+            return
+        try:
+            self.repo.move_readings(ids, self.repo.register_by_code(code).id, MOVED_NOTE, undo=code == "production")
+        except sqlite3.IntegrityError:
+            QMessageBox.warning(self, "Nu s-a mutat nimic", "Există deja o altă cifră în una din zilele acelea. "
+                                                            "Șterge sau corectează citirea dublă și încearcă iar.")
+            return
+        self._saved_msg = f"Am mutat <b>{len(ids)}</b> citiri " + (
+            "la contor (2.8.0). Vezi rezultatul în Sumar → „După act / după contor”." if code == "export"
+            else "înapoi la producția din aplicație.")
+        self._load(None)
+        self.data_changed.emit()
+
     def _edit_registers(self) -> None:
         if RegistersDialog(self.repo, self).exec():
             self.refresh()
             self.data_changed.emit()
-
-
-class RegistersDialog(QDialog):
-    def __init__(self, repo, parent=None):
-        super().__init__(parent)
-        self.repo = repo
-        self.setWindowTitle("Ce se citește")
-        self.resize(560, 320)
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Tipul spune aplicației cum să folosească registrul în calcule "
-                             "și în verificarea facturii."))
-        self.rows: list[tuple] = []
-        self.grid = QGridLayout()
-        for c, h in enumerate(["Nume", "Tip", "Activ"]):
-            self.grid.addWidget(QLabel(f"<b>{h}</b>"), 0, c)
-        for reg in repo.registers():
-            self._add_row(reg)
-        lay.addLayout(self.grid)
-
-        add_box = QGroupBox("Registru nou")
-        form = QFormLayout(add_box)
-        self.new_name = QLineEdit()
-        self.new_kind = QComboBox()
-        for k, v in KINDS.items():
-            self.new_kind.addItem(v, k)
-        add_btn = QPushButton("Adaugă")
-        add_btn.clicked.connect(self._add)
-        form.addRow("Nume:", self.new_name)
-        form.addRow("Tip:", self.new_kind)
-        form.addRow("", add_btn)
-        lay.addWidget(add_box)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
-        lay.addWidget(buttons)
-
-    def _add_row(self, reg) -> None:
-        r = len(self.rows) + 1
-        name = QLineEdit(reg.name)
-        kind = QComboBox()
-        for k, v in KINDS.items():
-            kind.addItem(v, k)
-        kind.setCurrentIndex(list(KINDS).index(reg.kind))
-        active = QCheckBox()
-        active.setChecked(reg.active)
-        self.grid.addWidget(name, r, 0)
-        self.grid.addWidget(kind, r, 1)
-        self.grid.addWidget(active, r, 2)
-        self.rows.append((reg, name, kind, active))
-
-    def _add(self) -> None:
-        name = self.new_name.text().strip()
-        if not name:
-            return
-        rid = self.repo.add_register(name, self.new_kind.currentData())
-        self._add_row(next(r for r in self.repo.registers() if r.id == rid))
-        self.new_name.clear()
-
-    def _save(self) -> None:
-        for reg, name, kind, active in self.rows:
-            reg.name = name.text().strip() or reg.name
-            reg.kind = kind.currentData()
-            reg.active = active.isChecked()
-            self.repo.update_register(reg)
-        self.accept()
-
-
-GUIDE_HTML = """
-<h3>Contorul RED-Nord (LUNA LUN23, import-export)</h3>
-<p>Ecranul trece singur prin valori, câte câteva secunde fiecare. Dacă vrei să treci mai repede,
-apasă scurt <b>butonul albastru</b>. Codul e sus, în stânga; cifra, mare, dedesubt.</p>
-<table cellspacing=0 cellpadding=5 border=1 style='border-collapse:collapse'>
-<tr><th>Cod</th><th>Ce e</th><th>Se notează?</th></tr>
-<tr><td><b>1.8.0</b></td><td>Total energie <b>luată din rețea</b> (consum, A+)</td><td>✅ la „Consum din rețea”</td></tr>
-<tr><td><b>2.8.0</b></td><td>Total energie <b>dată în rețea</b> (vândută, A−)</td><td>✅ la „Injectat în rețea”</td></tr>
-<tr><td>1.8.1 / 1.8.2</td><td>Consumul pe tarife (zi / noapte), dacă apar</td><td>nu e nevoie</td></tr>
-<tr><td>0.9.1</td><td>Ora din contor</td><td>nu</td></tr>
-<tr><td>0.9.2</td><td>Data din contor</td><td>nu</td></tr>
-<tr><td>F.F.0</td><td>Registrul de erori. Normal: <b>00000000</b></td><td>doar dacă e altceva — fă o poză</td></tr>
-</table>
-<p><b>Simboluri:</b> „T1/T2” = tariful activ acum; „L1 L2 L3” = cele trei faze sunt prezente
-(dacă una lipsește sau clipește, merită anunțat RED-Nord).</p>
-<p><b>Zecimale:</b> scrie cifra cu tot cu zecimale, ca pe ecran (de ex. <i>9760,718</i>) —
-aplicația acceptă virgulă sau punct.</p>
-<h3>Invertorul (Sofar)</h3>
-<p>Apasă <b>˅</b> până apare <b>„Total: … kWh”</b> (nu „Today”) și scrie cifra la „Total invertor”.</p>
-<h3>Sfaturi</h3>
-<ul>
-<li>Citește ideal <b>pe 1 ale lunii</b>, contorul și invertorul în aceeași zi — așa comparațiile ies curate.</li>
-<li>Fă și o poză ecranului: dacă ceva nu se potrivește la factură, ai dovada.</li>
-<li>Nu deschide cutia sigilată și nu rupe plomba — e interzis și periculos.</li>
-<li>Diferențe mici (1–3%) între contor, invertor și aplicație sunt normale; pentru bani contează contorul și factura.</li>
-</ul>
-"""
-
-
-class MeterGuideDialog(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Cum citesc contorul")
-        self.resize(640, 620)
-        lay = QVBoxLayout(self)
-        from PySide6.QtWidgets import QTextBrowser
-        text = QTextBrowser()
-        text.setHtml(GUIDE_HTML)
-        lay.addWidget(text)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.button(QDialogButtonBox.Close).setText("Închide")
-        buttons.rejected.connect(self.reject)
-        lay.addWidget(buttons)

@@ -1,12 +1,15 @@
 """Tema aplicației: luminoasă / întunecată / după Windows.
 
 Toate culorile din interfață se iau de aici (theme.c("warn_bg") etc.),
-ca să aibă contrast bun în ambele moduri. Nu pune culori fixe în tab-uri.
+ca să aibă contrast bun în ambele moduri. Nu pune culori fixe în pagini.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QGuiApplication, QPalette
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPalette, QPen
 
 LIGHT = {
     "window": "#F4F5F7", "base": "#FFFFFF", "alt": "#F6F8FA", "card": "#FFFFFF",
@@ -78,7 +81,24 @@ def apply(app, mode_: str = "auto") -> None:
     app.setStyleSheet(_stylesheet(t))
 
 
+def _draw(name: str, color: str, points: list[tuple[float, float]]) -> str:
+    """Un semn mic (săgeată / bifă) ca imagine: stilurile Qt nu-l pot desena singure."""
+    path = Path(tempfile.gettempdir()) / f"solarevidenta_{name}_{color.lstrip('#')}.png"
+    if not path.exists():
+        img = QImage(24, 24, QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(color), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline([QPointF(x, y) for x, y in points])
+        p.end()
+        img.save(str(path))
+    return path.as_posix()
+
+
 def _stylesheet(t: dict) -> str:
+    arrow = _draw("jos", t["muted"], [(6, 9), (12, 15), (18, 9)])
+    tick = _draw("bifa", t["accent_text"], [(5, 12.5), (10, 17), (19, 7)])
     return f"""
     QGroupBox {{
         border: 1px solid {t['border']}; border-radius: 8px; margin-top: 0px;
@@ -103,6 +123,36 @@ def _stylesheet(t: dict) -> str:
         border: 1px solid {t['border']}; border-radius: 5px; padding: 4px 6px;
         background: {t['base']}; color: {t['text']};
     }}
+    QLineEdit:disabled, QComboBox:disabled, QDateEdit:disabled {{ color: {t['muted']}; background: {t['window']}; }}
+    QComboBox::drop-down, QDateEdit::drop-down {{
+        subcontrol-origin: padding; subcontrol-position: center right; width: 22px; border: none;
+    }}
+    QComboBox::down-arrow, QDateEdit::down-arrow {{ image: url("{arrow}"); width: 12px; height: 12px; }}
+    QComboBox QAbstractItemView {{
+        border: 1px solid {t['border']}; background: {t['card']}; color: {t['text']}; outline: none;
+        selection-background-color: {t['selected_row']}; selection-color: {t['text']};
+    }}
+    QCheckBox::indicator {{
+        width: 15px; height: 15px; border: 1px solid {t['muted']}; border-radius: 4px; background: {t['base']};
+    }}
+    QCheckBox::indicator:hover {{ border-color: {t['accent']}; }}
+    QCheckBox::indicator:checked {{
+        background: {t['accent']}; border-color: {t['accent']}; image: url("{tick}");
+    }}
+    QProgressBar {{
+        border: 1px solid {t['border']}; border-radius: 6px; background: {t['card']}; color: {t['text']};
+        text-align: center;
+    }}
+    QProgressBar::chunk {{ background: {t['selected_row']}; border-radius: 5px; }}
+    QScrollBar:vertical {{ background: transparent; width: 12px; margin: 0; }}
+    QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 0; }}
+    QScrollBar::handle {{ background: {t['border']}; border-radius: 4px; margin: 2px; }}
+    QScrollBar::handle:vertical {{ min-height: 30px; }}
+    QScrollBar::handle:horizontal {{ min-width: 30px; }}
+    QScrollBar::handle:hover {{ background: {t['muted']}; }}
+    QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+    QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+    QSplitter::handle {{ background: transparent; }}
     QLineEdit:focus, QComboBox:focus, QDateEdit:focus {{ border: 1px solid {t['accent']}; }}
     QLineEdit[invalid="true"] {{ border: 1px solid {t['warn_fg']}; background: {t['warn_bg']}; }}
     QPushButton {{
@@ -114,6 +164,25 @@ def _stylesheet(t: dict) -> str:
         background: {t['accent']}; color: {t['accent_text']}; border: 1px solid {t['accent']};
         font-weight: 600;
     }}
+    QPushButton:focus {{ border-color: {t['accent']}; }}
+    QPushButton[small="true"] {{ padding: 4px 6px; }}
+    QPushButton[link="true"] {{
+        border: none; background: transparent; padding: 3px 0; text-align: left; color: {t['accent']};
+    }}
+    QPushButton[link="true"]:hover, QPushButton[link="true"]:focus {{ text-decoration: underline; }}
+    QFrame#Nav {{ background: {t['card']}; border: none; border-right: 1px solid {t['border']}; }}
+    QLabel#NavGroup {{ color: {t['muted']}; font-size: 11px; font-weight: 600; padding: 12px 12px 4px 12px; }}
+    QPushButton#NavItem {{
+        border: none; border-radius: 6px; background: transparent; text-align: left; padding: 8px 10px;
+        color: {t['text']};
+    }}
+    QPushButton#NavItem:hover {{ background: {t['header']}; }}
+    QPushButton#NavItem:focus {{ background: {t['header']}; }}
+    QPushButton#NavItem:checked {{ background: {t['selected_row']}; font-weight: 600; }}
+    QPushButton[segment="true"]:checked {{ background: {t['selected_row']}; border-color: {t['accent']}; font-weight: 600; }}
+    QPushButton[compact="true"] {{ padding: 4px 4px; }}
+    QPushButton[segment="true"]:disabled {{ color: {t['muted']}; background: transparent; }}
+    QLabel#PageTitle {{ font-size: 20px; font-weight: 700; }}
     QTabWidget::pane {{ border: none; }}
     QTabBar::tab {{
         padding: 8px 16px; margin-right: 2px; border: none; color: {t['muted']};

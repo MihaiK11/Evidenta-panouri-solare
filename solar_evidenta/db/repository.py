@@ -82,6 +82,12 @@ class Repository:
         row = self.conn.execute("SELECT MIN(day) AS d FROM daily_production").fetchone()
         return _d(row["d"]) if row and row["d"] else None
 
+    def first_month(self) -> str | None:
+        """Prima lună cu factură sau cu producție: „toată perioada” începe de aici."""
+        row = self.conn.execute("SELECT MIN(m) AS m FROM (SELECT MIN(month) AS m FROM invoices "
+                                "UNION ALL SELECT MIN(substr(day, 1, 7)) FROM daily_production)").fetchone()
+        return row["m"]
+
     def last_production_day(self, source: str | None = None, exclude: str | None = None) -> date | None:
         sql = "SELECT MAX(day) AS d FROM daily_production"
         args: tuple = ()
@@ -157,6 +163,17 @@ class Repository:
                         "INSERT INTO meter_readings (register_id, read_on, value, note) VALUES (?, ?, ?, ?) "
                         "ON CONFLICT(register_id, read_on) DO UPDATE SET value = excluded.value, "
                         "note = excluded.note", (reg_id, new, float(value), note))
+
+    def move_readings(self, ids: list[int], register_id: int, note_mark: str, undo: bool = False) -> None:
+        """Mută citirile la alt registru, toate sau niciuna; nota arată că au fost mutate."""
+        with self.conn:
+            for rid in ids:
+                note = (self.conn.execute("SELECT note FROM meter_readings WHERE id = ?", (rid,)).fetchone()[0] or "")
+                note = note.replace(note_mark, "").strip()
+                if not undo:
+                    note = f"{note} {note_mark}".strip()
+                self.conn.execute("UPDATE meter_readings SET register_id = ?, note = ? WHERE id = ?",
+                                  (register_id, note or None, rid))
 
     def delete_readings_on(self, day: date) -> None:
         with self.conn:
