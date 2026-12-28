@@ -28,10 +28,10 @@ def days_text(n: int) -> str:
 
 
 class PeriodDialog(QDialog):
-    def __init__(self, first_day: date | None, parent=None):
+    def __init__(self, first_day: date | None, replace_all: bool = True, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Adu o perioadă din Solarman")
-        self.resize(460, 220)
+        self.resize(520, 270)
         today = date.today()
         self._presets = {"month": today.replace(day=1), "year": date(today.year, 1, 1),
                          "all": first_day or date(today.year, 1, 1)}
@@ -55,6 +55,15 @@ class PeriodDialog(QDialog):
         form.addRow("De la:", self.start)
         form.addRow("Până la:", self.end)
         lay.addLayout(form)
+        self.replace_all = QCheckBox("Înlocuiește toate datele din perioada aleasă cu cele din Solarman")
+        self.replace_all.setChecked(replace_all)
+        self.replace_hint = QLabel()
+        self.replace_hint.setObjectName("Muted")
+        self.replace_hint.setWordWrap(True)
+        self.replace_all.toggled.connect(self._hint)
+        self._hint(replace_all)
+        lay.addWidget(self.replace_all)
+        lay.addWidget(self.replace_hint)
         lay.addStretch()
         btns = QHBoxLayout()
         btns.addStretch()
@@ -70,6 +79,11 @@ class PeriodDialog(QDialog):
         self.preset.setCurrentIndex(1)
         for w in (self.start, self.end):
             w.dateChanged.connect(self._validate)
+
+    def _hint(self, on: bool) -> None:
+        self.replace_hint.setText(
+            "Se înlocuiesc și zilele din Excel, și cele scrise de mână." if on else
+            "Se completează doar zilele lipsă. Cele care diferă le vezi și alegi tu dacă le înlocuiești.")
 
     def _apply_preset(self, _i: int) -> None:
         key = self.preset.currentData()
@@ -91,7 +105,7 @@ class PeriodDialog(QDialog):
 class SyncDialog(QDialog):
     """preview=False: raport după sincronizare. preview=True: alegi ce se salvează."""
 
-    def __init__(self, report: SyncReport, preview: bool, parent=None):
+    def __init__(self, report: SyncReport, preview: bool, parent=None, replace_all: bool = False):
         super().__init__(parent)
         self.report, self.preview = report, preview
         self.setWindowTitle("Verifică înainte de salvare" if preview else "Ce s-a adus din Solarman")
@@ -105,12 +119,21 @@ class SyncDialog(QDialog):
 
         self.take_changed = QCheckBox()
         self.take_manual = QCheckBox()
+        self.take_zero = QCheckBox()
         n_changed, n_kept = len(report.of("changed")), len(report.of("kept"))
         self.take_changed.setText(f"Înlocuiește și cele {days_text(n_changed)} care diferă cu valoarea din Solarman")
         self.take_manual.setText(f"Înlocuiește și cele {days_text(n_kept)} scrise de mână")
         self.take_changed.setVisible(preview and n_changed > 0)
         self.take_manual.setVisible(preview and n_kept > 0)
-        for cb in (self.take_changed, self.take_manual):
+        n_zero = len(report.of("zero"))
+        self.take_zero.setText(f"Pune 0 și la cele {days_text(n_zero)} unde Solarman trimite 0, dar în aplicație "
+                               "există o valoare")
+        self.take_zero.setToolTip("De obicei înseamnă că panourile au produs, dar aplicația Solarman n-a primit "
+                                  "datele (loggerul n-avea internet). De aceea nu e bifat singur.")
+        self.take_zero.setVisible(preview and n_zero > 0)
+        self.take_changed.setChecked(preview and replace_all)
+        self.take_manual.setChecked(preview and replace_all)
+        for cb in (self.take_changed, self.take_manual, self.take_zero):
             cb.toggled.connect(self._fill)
             lay.addWidget(cb)
 
@@ -148,6 +171,8 @@ class SyncDialog(QDialog):
             out.add("changed")
         if self.preview and self.take_manual.isChecked():
             out.add("kept")
+        if self.preview and self.take_zero.isChecked():
+            out.add("zero")
         return out
 
     def rows_to_save(self) -> list[tuple[date, float]]:
@@ -192,6 +217,9 @@ class SyncDialog(QDialog):
             lines.append(f"✋ {'Scrise de mână, diferite' if p else 'Păstrate ca în aplicație'}: "
                          f"<b>{days_text(len(r.of('kept')))}</b>")
         lines.append(f"✓ Neschimbate: {days_text(len(r.of('same')))}")
+        if r.of("zero"):
+            lines.append(f"<span style='color:{warn}'>⚠ Solarman trimite 0, dar în aplicație există o valoare: "
+                         f"<b>{days_text(len(r.of('zero')))}</b></span>")
         if r.missing:
             listed = ", ".join(f"{d:%d.%m}" for d in r.missing[:10]) + ("…" if len(r.missing) > 10 else "")
             lines.append(f"<span style='color:{warn}'>⚠ Solarman nu are date pentru "

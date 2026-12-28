@@ -20,6 +20,7 @@ from .invoices_tab import InvoicesTab
 from . import theme
 from .common import MonthPicker, YearCombo
 from .meter_tab import MeterTab
+from .money_tab import MoneyTab
 from .payback_tab import PaybackTab
 from .production_tab import ProductionTab
 from .settings_dialog import SettingsDialog, make_client
@@ -98,7 +99,9 @@ class MainWindow(QMainWindow):
         self.meter = MeterTab(repo)
         self.invoices = InvoicesTab(repo)
         self.payback = PaybackTab(repo)
+        self.money = MoneyTab(repo)
         self.tabs.addTab(self.summary, "📊  Sumar")
+        self.tabs.addTab(self.money, "💵  Venit și cheltuieli")
         self.tabs.addTab(self.meter, "🔢  Contor")
         self.tabs.addTab(self.invoices, "🧾  Facturi")
         self.tabs.addTab(self.production, "☀️  Producție")
@@ -276,7 +279,7 @@ class MainWindow(QMainWindow):
         self.tabs.currentWidget().refresh()
 
     def refresh_all(self) -> None:
-        for tab in (self.summary, self.production, self.meter, self.invoices, self.payback):
+        for tab in (self.summary, self.money, self.production, self.meter, self.invoices, self.payback):
             tab.refresh()
 
     # --- acțiuni ------------------------------------------------------------
@@ -290,8 +293,10 @@ class MainWindow(QMainWindow):
     def sync_period(self) -> None:
         if self._thread is not None or not self._solarman_ready():
             return
-        dlg = PeriodDialog(self.repo.first_production_day(), self)
+        dlg = PeriodDialog(self.repo.first_production_day(),
+                           self.repo.get_setting("solarman_replace_all", "1") != "0", self)
         if dlg.exec():
+            self.repo.set_setting("solarman_replace_all", "1" if dlg.replace_all.isChecked() else "0")
             self._start_sync(dlg.period())
 
     def _solarman_ready(self) -> bool:
@@ -337,7 +342,8 @@ class MainWindow(QMainWindow):
     def _sync_done(self, report) -> None:
         preview = self._worker.period is not None
         self._end_sync()
-        dlg = SyncDialog(report, preview, self)
+        dlg = SyncDialog(report, preview, self,
+                         replace_all=self.repo.get_setting("solarman_replace_all", "1") != "0")
         if preview:
             if not dlg.exec():
                 self.statusBar().showMessage("Solarman: nu s-a salvat nimic.", 8000)

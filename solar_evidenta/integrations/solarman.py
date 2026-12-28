@@ -133,7 +133,7 @@ def _month_chunks(start: date, end: date):
         cur = last + timedelta(days=1)
 
 
-SAME_KWH = 0.05      # diferențe sub atât sunt rotunjiri
+SAME_KWH = 0.005     # sub atât nu se vede la 2 zecimale; orice diferență vizibilă se înlocuiește
 
 
 @dataclass
@@ -142,7 +142,8 @@ class DayChange:
     new: float
     old: float | None
     old_source: str | None
-    status: str      # new | dark (era „fără lumină”) | changed | same | kept (nu se înlocuiește singură)
+    status: str      # new | dark (era „fără lumină”) | changed | same | kept (scrisă de mână)
+                     # | zero (Solarman trimite 0, dar aici e o valoare — de obicei loggerul n-avea net)
 
 
 @dataclass
@@ -167,8 +168,10 @@ def compare(repo, rows: list[tuple[date, float]], start: date, end: date) -> Syn
             status = "new"
         elif abs(old - kwh) < SAME_KWH:
             status = "same"
-        elif source == "manual" or (kwh == 0 and old > 0 and source != "solarman"):
-            status = "kept"        # scris de mână, sau Solarman zice 0 deși există o valoare
+        elif kwh == 0 and old > 0 and source != "solarman":
+            status = "zero"
+        elif source == "manual":
+            status = "kept"
         else:
             status = "dark" if source == "dark" else "changed"
         report.changes.append(DayChange(day, kwh, old, source, status))

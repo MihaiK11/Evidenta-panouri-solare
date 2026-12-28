@@ -1,6 +1,8 @@
 """Componente mici refolosite în toate tab-urile."""
 from __future__ import annotations
 
+import math
+import re
 from datetime import date
 
 from PySide6.QtCore import QDate, Qt, Signal
@@ -17,13 +19,22 @@ def fmt(value: float | None, decimals: int = 2) -> str:
 
 
 def parse_num(text: str) -> float | None:
-    text = (text or "").strip().replace(" ", "").replace("\u00a0", "").replace(",", ".")
+    """„4,99”, „4.99”, „1 583,40”, „1.583,40”, „1230,55 lei” -> număr; None dacă nu e număr."""
+    text = re.sub(r"\s", "", text or "").replace("−", "-")
+    text = re.sub(r"(lei|kwh)$", "", text, flags=re.IGNORECASE)
+    if "," in text and "." in text:       # ultimul semn e zecimala, celălalt desparte miile
+        thousands = "." if text.rfind(",") > text.rfind(".") else ","
+        text = text.replace(thousands, "")
+    elif text.count(".") > 1 or text.count(",") > 1:
+        text = text.replace(".", "").replace(",", "")
+    text = text.replace(",", ".")
     if not text:
         return None
     try:
-        return float(text)
+        value = float(text)
     except ValueError:
         return None
+    return value if math.isfinite(value) else None
 
 
 def qdate_to_date(q: QDate) -> date:
@@ -44,7 +55,13 @@ class NumField(QLineEdit):
         self.textChanged.connect(self._validate)
 
     def _validate(self) -> None:
-        bad = bool(self.text().strip()) and parse_num(self.text()) is None
+        self.mark(self.is_invalid())
+
+    def is_invalid(self) -> bool:
+        return bool(self.text().strip()) and parse_num(self.text()) is None
+
+    def mark(self, bad: bool) -> None:
+        """Chenar roșu (și pentru un câmp gol care trebuie completat)."""
         if self.property("invalid") != bad:
             self.setProperty("invalid", bad)
             self.style().unpolish(self)
@@ -61,13 +78,27 @@ class NumField(QLineEdit):
             self.setText(f"{value:.5f}".rstrip("0").rstrip("."))
 
 
-class YearCombo(QComboBox):
-    """Listă derulantă cu anii: anii cu date + anul curent + următorul."""
+class _NoWheelCombo(QComboBox):
+    """Rotița mouse-ului derulează pagina, nu schimbă pe nesimțite luna sau anul."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class YearCombo(_NoWheelCombo):
+    """Anii cu date + anul curent + următorul. Cu editable=True se poate și scrie orice an."""
     year_changed = Signal(int)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, editable: bool = False):
         super().__init__(parent)
         self.setMinimumWidth(90)
+        if editable:
+            self.setEditable(True)
+            self.setInsertPolicy(QComboBox.NoInsert)
+            self.setCompleter(None)
+            self.lineEdit().setMaxLength(4)
+            self.lineEdit().editingFinished.connect(self._typed)
+            self.setToolTip("Alege din listă sau scrie anul (ex. 2024) și apasă Enter")
         self.set_years([])
         self.currentIndexChanged.connect(lambda _: self.year_changed.emit(self.year()))
 
@@ -84,6 +115,15 @@ class YearCombo(QComboBox):
     def year(self) -> int:
         return int(self.currentData()) if self.currentData() is not None else date.today().year
 
+    def _typed(self) -> None:
+        text = self.lineEdit().text().strip()
+        year = int(text) if text.isdigit() else 0
+        if 0 < year < 100:
+            year += 2000
+        if 2000 <= year <= 2100 and year != self.year():
+            self.set_year(year)
+        self.lineEdit().setText(str(self.year()))     # an greșit -> rămâne cel dinainte
+
     def set_year(self, year: int) -> None:
         if self.findData(year) < 0:
             self.set_years([self.itemData(i) for i in range(self.count())] + [year])
@@ -91,17 +131,17 @@ class YearCombo(QComboBox):
 
 
 class MonthPicker(QWidget):
-    """Lună + an (ambele liste derulante). Valoare: 'YYYY-MM'."""
+    """Lună (listă) + an (listă sau scris de mână). Valoare: 'YYYY-MM'."""
     changed = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.month = QComboBox()
+        self.month = _NoWheelCombo()
         self.month.addItems(MONTHS_RO)
         self.month.setMinimumWidth(120)
-        self.year = YearCombo()
+        self.year = YearCombo(editable=True)
         self.month.setCurrentIndex(date.today().month - 1)
         lay.addWidget(self.month)
         lay.addWidget(self.year)

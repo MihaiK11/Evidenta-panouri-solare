@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import re
+import sqlite3
 from datetime import date
 
 from PySide6.QtCore import Qt, Signal
@@ -19,6 +21,8 @@ from ..core.calculations import Tolerance, month_bounds, previous_month, summari
 from ..models import Invoice, InvoiceLine
 from . import theme
 from .common import MonthPicker, NumField, confirm, fmt
+
+LINE_NAMES = {"start": "Index început", "end": "Index sfârșit", "price": "Tarif"}
 
 # cheie -> (etichetă, unitate, ajutor)
 FIELDS = {
@@ -48,6 +52,19 @@ MORE = ["retained_kwh", "retained_lei", "compensation_lei", "adjustment_lei"]
 
 def month_label(month: str) -> str:
     return f"{MONTHS_RO[int(month[5:7]) - 1]} {month[:4]}"
+
+
+def complete_period(text: str, month: str) -> str:
+    """Pune anul la datele scrise fără el: „31.10–26.11” -> „31.10.2026–26.11.2026”."""
+    year, m = int(month[:4]), int(month[5:7])
+
+    def add(match) -> str:
+        dm = int(match.group(2))
+        if not 1 <= dm <= 12:
+            return match.group(0)
+        y = year - 1 if dm - m >= 6 else year + 1 if m - dm >= 6 else year   # peste Anul Nou
+        return f"{match.group(1)}.{match.group(2)}.{y}"
+    return re.sub(r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?![\d]|\.\d)\.?", add, text)
 
 
 def _signed(v: float) -> str:
@@ -118,6 +135,12 @@ class LinesEditor(QWidget):
         self.add_btn.clicked.connect(lambda: self.add_row(focus=True))
         lay.addWidget(self.add_btn)
         self.rows: list[dict] = []
+        self.month_getter = lambda: f"{date.today():%Y-%m}"
+
+    def _complete_period(self, field: QLineEdit) -> None:
+        full = complete_period(field.text(), self.month_getter())
+        if full != field.text():
+            field.setText(full)
 
     def add_row(self, line: InvoiceLine | None = None, focus: bool = False) -> None:
         line = line or InvoiceLine()
@@ -125,7 +148,9 @@ class LinesEditor(QWidget):
             line.index_start = self.rows[-1]["end"].value()
         r = len(self.rows) + 1
         period = QLineEdit(line.period or "")
-        period.setPlaceholderText("ex. 31.10–26.11")
+        period.setPlaceholderText("ex. 31.10.2026–26.11.2026")
+        period.setToolTip("Poți scrie și fără an (31.10–26.11): anul se pune singur, după luna facturii.")
+        period.editingFinished.connect(lambda: self._complete_period(period))
         start, end, price = NumField(), NumField(), NumField()
         start.setValue(line.index_start)
         end.setValue(line.index_end)
@@ -207,9 +232,50 @@ class LinesEditor(QWidget):
                 out.append(ln)
         return out
 
-    def invalid(self) -> bool:
-        return any(rw[k].text().strip() and rw[k].value() is None
-                   for rw in self.rows for k in ("start", "end", "price"))
+    def errors(self) -> list[tuple[NumField, str]]:
+        """Greșeli care nu lasă factura să fie salvată: (câmpul, ce e greșit)."""
+        out = []
+        many = len(self.rows) > 1
+        for n, rw in enumerate(self.rows, start=1):
+            where = f"Rândul {n}, " if many else ""
+            wrong = [k for k in LINE_NAMES if rw[k].is_invalid()]
+            for k in wrong:
+                out.append((rw[k], f"{where}{LINE_NAMES[k]}: „{rw[k].text().strip()}” nu e un număr."))
+            if wrong:
+                continue
+            start, end, price = (rw[k].value() for k in LINE_NAMES)
+            if end is not None and start is None:
+                out.append((rw["start"], f"{where}Index început: lipsește."))
+            elif end is None and many and (start is not None or price is not None):
+                out.append((rw["end"], f"{where}Index sfârșit: lipsește. Completează-l sau șterge rândul cu ×."))
+            elif end is not None and end < start:
+                out.append((rw["end"], f"{where}Index sfârșit ({end:.10g}) e mai mic decât indexul de început "
+                                       f"({start:.10g})."))
+        return out
+
+    def warnings(self) -> list[str]:
+        """Lucruri neobișnuite: se poate salva, dar întrebăm."""
+        out = []
+        many = len(self.rows) > 1
+        for n, rw in enumerate(self.rows, start=1):
+            where = f"Rândul {n}: " if many else ""
+            start, end, price = (rw[k].value() for k in LINE_NAMES)
+            if end is None and not many and (start is not None or price is not None):
+                out.append("Lipsește indexul de sfârșit, deci energia cumpărată (index și tarif) NU se salvează.")
+            if start is not None and end is not None:
+                if price is None:
+                    out.append(f"{where}lipsește tariful, deci nu se știe cât ați plătit.")
+                if end - start > 5000:
+                    out.append(f"{where}consum foarte mare, {fmt(end - start, 0)} kWh. Verifică indexurile "
+                               "(9.007 se citește „nouă virgulă…”; scrie 9007).")
+            if price is not None and not 0.1 <= price <= 20:
+                out.append(f"{where}tarif neobișnuit, {price:.10g} lei/kWh.")
+        return out
+
+    def clear_marks(self) -> None:
+        for rw in self.rows:
+            for k in LINE_NAMES:
+                rw[k].mark(rw[k].is_invalid())
 
     def focus_end(self) -> None:
         if self.rows:
@@ -309,6 +375,7 @@ class InvoicesTab(QWidget):
                 sec.lay.insertWidget(2, self.nothing_sold)
             if color == "consumed":
                 self.lines_editor = LinesEditor()
+                self.lines_editor.month_getter = lambda: self.month.value()
                 self.lines_editor.changed.connect(self._edited)
                 sec.lay.insertWidget(1, self.lines_editor)
             self.sections[color] = sec
@@ -333,6 +400,12 @@ class InvoicesTab(QWidget):
         self.note.setPlaceholderText("Notă (opțional)")
         self.note.textChanged.connect(self._edited)
         ml.addWidget(self.note)
+        # greșelile apar chiar lângă butonul de salvare, pe înțeles
+        self.error_label = QLabel()
+        self.error_label.setTextFormat(Qt.RichText)
+        self.error_label.setWordWrap(True)
+        self.error_label.setVisible(False)
+        ml.addWidget(self.error_label)
         btns = QHBoxLayout()
         self.del_btn = QPushButton("Șterge factura")
         self.del_btn.clicked.connect(self._delete)
@@ -344,7 +417,7 @@ class InvoicesTab(QWidget):
         btns.addWidget(self.save_btn)
         ml.addLayout(btns)
         ml.addStretch()
-        scroll = QScrollArea()
+        scroll = self.scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidget(mid_inner)
@@ -398,6 +471,7 @@ class InvoicesTab(QWidget):
         self._dirty = False                     # modificări nesalvate
         self._filling = False
         self._started = False
+        self._saved: tuple[str, str] | None = None   # (luna, mesajul „Am salvat…”)
 
     # --- listă -----------------------------------------------------------------
     def refresh(self, select: str | None = None) -> None:
@@ -489,6 +563,9 @@ class InvoicesTab(QWidget):
 
     def _fill(self, inv: Invoice, loaded: bool) -> None:
         self._filling = True
+        self._clear_errors()
+        if self._saved and (not loaded or self._saved[0] != inv.month):
+            self._saved = None
         self.month.setValue(inv.month)
         for key, field in self.inputs.items():
             field.setValue(getattr(inv, key))
@@ -509,6 +586,9 @@ class InvoicesTab(QWidget):
         self._recalc()
 
     def _edited(self, *_args) -> None:
+        if not self._filling:
+            self._saved = None
+            self._clear_errors()
         if not self._filling and not self._dirty:
             self._dirty = True
             self._update_mode()
@@ -529,6 +609,8 @@ class InvoicesTab(QWidget):
             if self._dirty:
                 text += f" — <span style='color:{theme.c('warn_fg')}'>modificări nesalvate</span>"
             color = theme.c("accent")
+            if self._saved and self._saved[0] == self._loaded_month and not self._dirty:
+                text, color = self._saved[1], theme.c("ok_fg")
             self.save_btn.setText("💾  Salvează modificările")
             self.del_btn.setText("Șterge factura")
         self.mode_label.setText(text)
@@ -776,22 +858,95 @@ class InvoicesTab(QWidget):
         self.chk.setMinimumHeight(self.chk.heightForWidth(max(self.chk.width(), 380)) + 8)
 
     # --- salvare / ștergere ---------------------------------------------------------
+    def _clear_errors(self) -> None:
+        if not self.error_label.isHidden():
+            self.error_label.setVisible(False)
+            self.lines_editor.clear_marks()
+
+    def _show_errors(self, errors: list[tuple[QWidget | None, str]]) -> None:
+        items = "".join(f"<li>{text}</li>" for _w, text in errors)
+        n = "o greșeală" if len(errors) == 1 else f"{len(errors)} greșeli"
+        self.error_label.setText(f"<b>✗ Factura NU s-a salvat</b> — {n} de corectat (câmpurile cu roșu):"
+                                 f"<ul style='margin:4px 0 0 -20px'>{items}</ul>")
+        self.error_label.setStyleSheet(f"background:{theme.c('warn_bg')}; color:{theme.c('warn_fg')}; "
+                                       f"border-left:4px solid {theme.c('warn_fg')}; border-radius:4px; "
+                                       "padding:7px 10px;")
+        self.error_label.setVisible(True)
+        fields = [w for w, _t in errors if w is not None]
+        for w in fields:
+            w.mark(True)
+        if fields:
+            fields[0].setFocus()
+            fields[0].selectAll()
+            self.scroll.ensureWidgetVisible(fields[0], 20, 60)
+
+    def _errors(self) -> list[tuple[QWidget | None, str]]:
+        out: list = list(self.lines_editor.errors())
+        for key, f in self.inputs.items():
+            if f.is_invalid():
+                out.append((f, f"{FIELDS[key][0]}: „{f.text().strip()}” nu e un număr."))
+        if not out and self._is_empty():
+            out.append((self.lines_editor.rows[-1]["end"],
+                        "Nu e completat nimic. Scrie cel puțin indexul de sfârșit sau energia vândută."))
+        return out
+
+    def _is_empty(self) -> bool:
+        """Indexul de început și prețurile vin singure din factura trecută, deci nu contează."""
+        filled = any(rw["end"].value() is not None for rw in self.lines_editor.rows)
+        return not filled and all(f.value() is None for k, f in self.inputs.items() if k != "sell_price")
+
+    def _warnings(self, inv: Invoice) -> list[str]:
+        out = self.lines_editor.warnings()
+        label = month_label(inv.month).lower()
+        if self.repo.invoice(inv.month) and inv.month != self._loaded_month:
+            out.insert(0, f"Există deja o factură pe {label}. Cea de acum o ÎNLOCUIEȘTE.")
+        if inv.month > f"{date.today():%Y-%m}":
+            out.append(f"Luna facturii, {label}, e în viitor. Verifică luna și anul.")
+        known = [i for i in self.repo.invoices() if i.month not in (inv.month, self._move_from)]
+        prev = next((i for i in known if i.month == previous_month(inv.month)), None)
+        if prev and prev.index_end is not None and inv.lines and inv.index_start is not None \
+                and abs(prev.index_end - inv.index_start) > 0.5:
+            out.append(f"Indexul de început ({inv.index_start:.10g}) nu continuă factura din "
+                       f"{month_label(prev.month).lower()}, care s-a oprit la {prev.index_end:.10g}.")
+        if inv.injected_kwh and inv.injected_lei_effective is None:
+            out.append("Ai scris kWh vânduți, dar nici prețul, nici suma primită.")
+        if inv.injected_kwh is not None and inv.sell_price is not None and inv.injected_lei is not None:
+            expected = inv.injected_kwh * inv.sell_price
+            if abs(expected - inv.injected_lei) > 1:
+                out.append(f"Suma primită ({fmt(inv.injected_lei)} lei) nu e egală cu {inv.injected_kwh:.10g} kWh × "
+                           f"{inv.sell_price:.10g} = {fmt(expected)} lei.")
+        return out
+
     def _save(self) -> None:
+        self._clear_errors()
+        errors = self._errors()
+        if errors:
+            self._show_errors(errors)
+            return
         inv = self._current()
-        bad = [FIELDS[k][0] for k, f in self.inputs.items() if f.text().strip() and f.value() is None]
-        if self.lines_editor.invalid():
-            bad.append("rândurile de consum")
-        if bad:
-            QMessageBox.warning(self, "Factură", "Valori invalide la: " + ", ".join(bad))
+        warnings = self._warnings(inv)
+        if warnings and not confirm(self, "Verifică factura",
+                                    f"Factura pe {month_label(inv.month).lower()}:\n\n"
+                                    + "\n\n".join(f"• {w}" for w in warnings) + "\n\nSalvez așa?"):
             return
-        if self.repo.invoice(inv.month) and inv.month != self._loaded_month and not confirm(
-                self, "Factură existentă", f"Există deja factura pe {month_label(inv.month)}. O înlocuiesc?"):
+        try:
+            self.repo.save_invoice(inv)
+            if self._move_from and self._move_from != inv.month:
+                self.repo.delete_invoice(self._move_from)
+        except sqlite3.Error as exc:
+            self._show_errors([(None, f"Baza de date nu a acceptat salvarea: {exc}. Închide alte ferestre ale "
+                                      "aplicației și încearcă din nou.")])
             return
-        self.repo.save_invoice(inv)
-        if self._move_from and self._move_from != inv.month:
-            self.repo.delete_invoice(self._move_from)
+        parts = []
+        if inv.cost_lei is not None:
+            parts.append(f"plătit {fmt(inv.cost_lei)} lei")
+        if inv.injected_lei_effective is not None:
+            parts.append(f"primit {fmt(inv.injected_lei_effective)} lei")
+        self._saved = (inv.month, f"✓ &nbsp;<b>Am salvat factura pe {month_label(inv.month).lower()}</b>"
+                       + (f": {', '.join(parts)}." if parts else "."))
         self._dirty = False
         self.refresh(select=inv.month)
+        self.scroll.verticalScrollBar().setValue(0)      # ca mesajul să se vadă
         self.data_changed.emit()
 
     def _delete(self) -> None:

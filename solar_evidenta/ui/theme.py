@@ -13,7 +13,7 @@ LIGHT = {
     "text": "#1F2328", "muted": "#656D76", "border": "#D8DEE4", "header": "#EEF1F4",
     "accent": "#2F6FEB", "accent_text": "#FFFFFF",
     "warn_bg": "#FFEBE9", "warn_fg": "#A40E26", "ok_fg": "#1A7F37",
-    "manual_bg": "#FFF4CC", "selected_row": "#DDF4FF", "diff_bg": "#FFE7C2",
+    "manual_bg": "#FFF4CC", "selected_row": "#DDF4FF", "diff_bg": "#FFE7C2", "night_bg": "#D9E0F2",
     "produced": "#E8A400", "consumed": "#CF222E", "injected": "#2DA44E",
 }
 DARK = {
@@ -21,7 +21,7 @@ DARK = {
     "text": "#E6E8EB", "muted": "#9BA3AE", "border": "#3A3F47", "header": "#2E3238",
     "accent": "#4C8DFF", "accent_text": "#FFFFFF",
     "warn_bg": "#43262A", "warn_fg": "#FFB3B8", "ok_fg": "#6FDD8B",
-    "manual_bg": "#4A4020", "selected_row": "#1F3A5F", "diff_bg": "#5A3D12",
+    "manual_bg": "#4A4020", "selected_row": "#1F3A5F", "diff_bg": "#5A3D12", "night_bg": "#2C3557",
     "produced": "#F5B400", "consumed": "#FF7B72", "injected": "#4CC06C",
 }
 

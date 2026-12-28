@@ -20,9 +20,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QDateEdit, QDialog, QFrame, QG
 
 from ..config import MONTHS_RO
 from ..core.calculations import month_bounds, summarize_from_repo
+from ..core.darkdays import classify, dark_days
 from . import theme
 from .common import (MonthPicker, NumField, confirm, date_to_qdate, fmt, num_item, parse_num,
                      qdate_to_date, text_item)
+from .dark_dialog import DarkDaysDialog, threshold_of
 from .summary_tab import Card
 
 SOURCES = {"solarman": "Solarman", "manual": "introdus manual", "excel": "Excel vechi", "csv": "CSV",
@@ -68,7 +70,10 @@ class DayDelegate(QStyledItemDelegate):
 
         # fundal
         bg = theme.qc("base")
-        if kwh is not None and self.tab.max_kwh > 0:
+        night = {"zero": "fără lumină", "low": "puțină lumină"}.get(classify(d, kwh, self.tab.dark_threshold))
+        if night:
+            bg = theme.qc("night_bg")
+        elif kwh is not None and self.tab.max_kwh > 0:
             base = theme.qc("produced")
             strength = 0.12 + 0.55 * min(kwh / self.tab.max_kwh, 1.0)
             bg = QColor(base)
@@ -98,19 +103,23 @@ class DayDelegate(QStyledItemDelegate):
         painter.setFont(small)
         painter.setPen(theme.qc("muted"))
         painter.drawText(rect.adjusted(7, 4, -6, 0), Qt.AlignLeft | Qt.AlignTop, str(d.day))
-        if src == "manual":
-            painter.drawText(rect.adjusted(6, 4, -7, 0), Qt.AlignRight | Qt.AlignTop, "✎")
+        marks = " ".join(m for m, on in (("✎", src == "manual"), ("🌙", night)) if on)
+        if marks:
+            painter.drawText(rect.adjusted(6, 4, -7, 0), Qt.AlignRight | Qt.AlignTop, marks)
 
         # valoarea
         big = QFont(option.font)
         big.setPointSizeF(option.font.pointSizeF() * 1.25)
         big.setBold(True)
         painter.setFont(big)
-        if src == "dark":
-            painter.setPen(theme.qc("muted"))
-            painter.drawText(rect.adjusted(0, 0, 0, -12), Qt.AlignCenter, "0")
-            painter.setFont(small)
-            painter.drawText(rect.adjusted(0, 0, 0, -6), Qt.AlignHCenter | Qt.AlignBottom, "🌙 fără lumină")
+        if night:
+            painter.setPen(theme.qc("text"))
+            value = "0" if kwh <= 0 else f"{kwh:.2f}".replace(".", ",")
+            painter.drawText(rect.adjusted(0, 8, 0, 0), Qt.AlignCenter, value)
+            if rect.height() >= 70:          # pe ferestre mici rămâne doar luna din colț
+                painter.setFont(small)
+                painter.setPen(theme.qc("muted"))
+                painter.drawText(rect.adjusted(0, 0, 0, -6), Qt.AlignHCenter | Qt.AlignBottom, night)
         elif kwh is not None:
             painter.setPen(theme.qc("text"))
             painter.drawText(rect.adjusted(0, 8, 0, 0), Qt.AlignCenter, f"{kwh:.2f}".replace(".", ","))
@@ -215,6 +224,10 @@ class ProductionTab(QWidget):
         for w in (prev_btn, self.picker, next_btn, today_btn):
             top.addWidget(w)
         top.addStretch()
+        self.dark_list_btn = QPushButton("🌙  Zile fără lumină")
+        self.dark_list_btn.setToolTip("Lista tuturor zilelor în care panourile n-au produs nimic sau aproape nimic")
+        self.dark_list_btn.clicked.connect(self._show_dark_days)
+        top.addWidget(self.dark_list_btn)
         root.addLayout(top)
 
         # --- carduri
@@ -260,7 +273,8 @@ class ProductionTab(QWidget):
         self.table.delete_pressed.connect(self._delete_selected)
         cl.addWidget(self.table, 1)
         legend = QLabel("Selectează o zi și scrie direct cifra (Enter salvează) • dublu-click editează • "
-                        "Delete șterge • ✎ = introdus manual • roșu = zi trecută fără date")
+                        "Delete șterge • ✎ = introdus manual • 🌙 = fără lumină sau foarte puțină • "
+                        "roșu = zi trecută fără date")
         legend.setObjectName("Muted")
         legend.setWordWrap(True)
         cl.addWidget(legend)
@@ -353,6 +367,11 @@ class ProductionTab(QWidget):
         first, last = month_bounds(month)
         self.data = self.repo.production_between(first, last)
         self.max_kwh = max((v for v, _ in self.data.values()), default=0.0)
+        self.dark_threshold = threshold_of(self.repo)
+        year_start, year_end = date(first.year, 1, 1), min(date(first.year, 12, 31), date.today())
+        in_year = [d for d in dark_days(self.repo.production_between(year_start, year_end), year_start, year_end,
+                                        self.dark_threshold) if d.kind != "missing"]
+        self.dark_list_btn.setText(f"🌙  Zile fără lumină în {first.year}: {len(in_year)}")
 
         keep = self.table.currentIndex()
         self.table.blockSignals(True)
@@ -473,6 +492,16 @@ class ProductionTab(QWidget):
         self.refresh()
         self.data_changed.emit()
 
+    def _show_dark_days(self) -> None:
+        dlg = DarkDaysDialog(self.repo, int(self.picker.value()[:4]), self)
+        dlg.day_chosen.connect(self._go_to_day)
+        dlg.threshold_changed.connect(self.refresh)
+        dlg.exec()
+
+    def _go_to_day(self, d: date) -> None:
+        self.picker.setValue(f"{d:%Y-%m}")
+        self.select_day(d)
+
     # --- calendarul se potrivește mereu în spațiul disponibil ----------------------
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -507,9 +536,10 @@ class ProductionTab(QWidget):
             self.c_best.set(f"{fmt(values[best])} kWh", f"{best:%d.%m} ({WEEKDAYS[best.weekday()].lower()})")
         else:
             self.c_best.set("—")
-        self.c_days.set(f"{n} / {last.day}",
-                        ("lipsește 1 zi" if missing == 1 else f"lipsesc {missing} zile trecute") if missing else
-                        ("complet ✓" if past_days and n >= past_days else ""),
+        dark = sum(classify(d, v, self.dark_threshold) in ("zero", "low") for d, v in values.items())
+        state = (("lipsește 1 zi" if missing == 1 else f"lipsesc {missing} zile trecute") if missing else
+                 ("complet ✓" if past_days and n >= past_days else ""))
+        self.c_days.set(f"{n} / {last.day}", " • ".join(x for x in (state, f"🌙 {dark} fără lumină" if dark else "") if x),
                         "warn_fg" if missing else "ok_fg")
         # comparăm aceleași zile: pentru luna în curs, doar zilele care au date acum
         compared_days = sorted(values)
