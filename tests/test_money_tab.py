@@ -56,12 +56,13 @@ def test_all_period_custom_period_and_single_measure(tab):
     assert tab.preset.currentData() == "custom" and [s.month for s in tab.rows] == ["2024-12", "2025-01"]
     tab._pick("cash")
     assert _table(tab)[-2:] == [["Ianuarie 2025", "200.00", "300.00", "-100.00", "-200.00"],
-                                ["Total", "400.00", "600.00", "-200.00", ""]]
+                                ["Total", "400.00", "600.00", "-200.00", "-200.00"]]
     tab.refresh()                                   # schimbarea tab-ului păstrează alegerea
     assert tab.start.value() == "2024-12" and tab.shown == "cash" and len(tab.rows) == 2
     tab.by.setCurrentIndex(2)
     tab._pick("cost")
-    assert _table(tab)[0] == ["2024", "100", "3.00", "300.00"]
+    assert _table(tab) == [["2024", "100", "3.00", "300.00", "300.00"], ["2025", "100", "3.00", "300.00", "600.00"],
+                           ["Total", "200", "3.00", "600.00", "600.00"]]
     tab._pick("cost")
     assert tab.shown == "all"
 

@@ -36,22 +36,24 @@ TABLES = {
     "all": [(MEASURES[k][0] + "\n(lei)", lambda g, a=MEASURES[k][1]: T(g, a), 2) for k in MEASURES],
     "income": [("Vândut\n(kWh)", lambda g: T(g, "injected_kwh"), 0),
                ("Preț mediu\n(lei/kWh)", lambda g: g.price("injected_lei", "injected_kwh"), 2),
-               ("Primit pe vânzare\n(lei)", lambda g: T(g, "injected_lei"), 2),
+               ("Primit pe\nvânzare (lei)", lambda g: T(g, "injected_lei"), 2),
                ("Compensații\n(lei)", lambda g: g.compensation_lei or None, 2),
                ("Venit\n(lei)", lambda g: T(g, "income_lei"), 2)],
     "cost": [("Cumpărat\n(kWh)", lambda g: T(g, "consumed_kwh"), 0),
              ("Tarif mediu\n(lei/kWh)", lambda g: g.price("cost_lei", "consumed_kwh"), 2),
              ("Cheltuit\n(lei)", lambda g: T(g, "cost_lei"), 2)],
     "cash": [("Venit\n(lei)", lambda g: T(g, "income_lei"), 2), ("Cheltuit\n(lei)", lambda g: T(g, "cost_lei"), 2),
-             ("Rămâne în mână\n(lei)", lambda g: T(g, "cash_net_lei"), 2), ("Σ Adunat până aici\n(lei)", None, 2)],
+             ("Rămâne în mână\n(lei)", lambda g: T(g, "cash_net_lei"), 2)],
     "saving": [("Produs\n(kWh)", lambda g: T(g, "produced_kwh"), 0),
-               ("Folosit direct de casă\n(kWh)", lambda g: T(g, "self_consumed_kwh"), 0),
+               ("Folosit direct\nde casă (kWh)", lambda g: T(g, "self_consumed_kwh"), 0),
                ("Economisit\n(lei)", lambda g: T(g, "self_consumed_value_lei"), 2)],
     "gain": [("Venit\n(lei)", lambda g: T(g, "income_lei"), 2),
              ("Economisit\n(lei)", lambda g: T(g, "self_consumed_value_lei"), 2),
              ("Cheltuit\n(lei)", lambda g: T(g, "cost_lei"), 2),
-             ("Ieșim în plus\n(lei)", lambda g: T(g, "gain_lei"), 2), ("Σ Adunat până aici\n(lei)", None, 2)],
+             ("Ieșim în plus\n(lei)", lambda g: T(g, "gain_lei"), 2)],
 }
+for _key in MEASURES:      # suma opțiunii alese, adunată rând cu rând
+    TABLES[_key].append(("Σ Adunat\npână aici (lei)", None, 2))
 
 
 class MeasureCard(Card):
@@ -249,9 +251,9 @@ class MoneyTab(QWidget):
             items = [first]
             running += 0 if total or not attr else (g.total(attr) or 0)
             for title, value, decimals in cols:
-                v = (None if total else running) if value is None else value(g)
+                v = running if value is None else value(g)
                 item = num_item(v, decimals)
-                signed = title.startswith(("Rămâne", "Ieșim", "Σ"))
+                signed = title.startswith(("Rămâne", "Ieșim")) or (value is None and self.shown in ("cash", "gain"))
                 if v is not None and (signed or v < 0):
                     item.setForeground(theme.qc("ok_fg" if v >= 0 else "warn_fg"))
                 items.append(item)
